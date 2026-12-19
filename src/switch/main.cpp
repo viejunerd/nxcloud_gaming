@@ -472,6 +472,7 @@ struct App {
     std::string settings_game;  // whose settings are open; "" = the general ones
     StreamMenu menu;
     std::deque<xcloud::TouchEvent> touches;  // to the game, not sent yet
+    bool finger_in_game = false;  // the game was told of a finger still down
     Settings play_settings;     // the ones the game on screen was started with
     int accounts_cursor = 0;  // Scene::Accounts: row in the account picker
     float spin = 0;             // right stick: the selected case turned by hand
@@ -1623,6 +1624,7 @@ void launch_stream(App& app, bool home) {
     app.play_settings = settings_for(app, app.launch_game.title_id);
     app.menu = {};
     app.touches.clear();
+    app.finger_in_game = false;
     cancel_refresh(app);
 #ifdef GNX_NATIVE_STREAM
     QualityTier tier = static_cast<QualityTier>(app.play_settings.quality);
@@ -4213,9 +4215,13 @@ void send_input(App& app, SDL_Joystick* joystick) {
 #endif
 
 // The finger on the screen, kept for the game. Where it was in between does
-// not matter: only the last move waits.
+// not matter: only the last move waits. A finger that came down out of the
+// game, as when the menu was open, is not the game's until it does again.
 void queue_touches(App& app, const Input& input) {
     for (const xcloud::TouchEvent& touch : input.fingers) {
+        if (touch.type != xcloud::TouchEvent::Down && !app.finger_in_game)
+            continue;
+        app.finger_in_game = touch.type != xcloud::TouchEvent::Up;
         if (touch.type == xcloud::TouchEvent::Move && !app.touches.empty() &&
             app.touches.back().type == xcloud::TouchEvent::Move)
             app.touches.back() = touch;
@@ -4985,12 +4991,16 @@ int main(int argc, char** argv) {
                         app.menu.open = !app.menu.open;
                         app.menu.swallow = true;
                         app.menu.latch = true;
-                        if (app.menu.open && app.play_settings.touch)
+                        if (app.menu.open && app.finger_in_game) {
                             app.touches.push_back(
                                 {xcloud::TouchEvent::Up, 0, 0});
+                            app.finger_in_game = false;
+                        }
                     } else if (app.menu.open) {
                         app.menu.latch = menu_combo;
-                        if (update_menu(app, input)) {
+                        // Not with the combo still held: its d-pad down would
+                        // move along the rows.
+                        if (!menu_combo && update_menu(app, input)) {
                             app.engine->stop();
                             app.scene = Scene::Library;
                             break;

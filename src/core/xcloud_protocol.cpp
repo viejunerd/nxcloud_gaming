@@ -99,8 +99,9 @@ std::vector<uint8_t> InputSerializer::touch_packet(const TouchEvent& touch,
                                                    int width, int height,
                                                    double elapsed_ms) {
     auto at = [](float part, int size) {
-        const float clamped = part < 0 ? 0 : part > 1 ? 1 : part;
-        return static_cast<uint32_t>(clamped * static_cast<float>(size - 1));
+        const float last = static_cast<float>(size - 1);
+        const float pixel = part * static_cast<float>(size);
+        return static_cast<uint32_t>(pixel < 0 ? 0 : pixel > last ? last : pixel);
     };
     const bool up = touch.type == TouchEvent::Up;  // all zeros but its type
     std::vector<uint8_t> out;

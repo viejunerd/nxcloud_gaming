@@ -735,6 +735,23 @@ inline constexpr std::pair<const char*, const char*> kItalian[] = {
     {"As in general", "Come in generale"},
     {"Version {} is out: {}", "È uscita la versione {}: {}"},
     {"{} is out", "è uscita la {}"},
+
+    // The menu over a game, more players and touch
+    {"ZL + ZR + down  opens the menu: volume, sharpness, buttons...",
+     "ZL + ZR + giù  apre il menu: volume, nitidezza, pulsanti..."},
+    {"Back to the game", "Torna al gioco"},
+    {"Press the Xbox button", "Premi il pulsante Xbox"},
+    {"Leave the game", "Esci dal gioco"},
+    {"More players", "Più giocatori"},
+    {"Controllers paired as players 2, 3 and 4 play too.",
+     "Giocano anche i controller abbinati come giocatori 2, 3 e 4."},
+    {"Off: only the first one reaches the game.",
+     "No: solo il primo arriva al gioco."},
+    {"Touch in games", "Touch nei giochi"},
+    {"Experimental: one finger on the screen reaches the game, for",
+     "Sperimentale: un dito sullo schermo arriva al gioco, per quelli"},
+    {"those made for touch. Takes effect on next launch.",
+     "fatti per il touch. Vale dal prossimo avvio."},
 };
 
 }  // namespace gnx

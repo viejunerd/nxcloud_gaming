@@ -2070,9 +2070,11 @@ void Engine::send_gamepad(const xcloud::GamepadFrame& frame) {
     // full-state frame is invisible; freezing the app is not.
     // Budget = one full input cadence step (main loop sends every 8 ms): a
     // frame that waited 8 ms is still on time for its slot, and under heavy
-    // streams the 4 ms budget starved half the frames away (#60).
+    // streams the 4 ms budget starved half the frames away (#60). The other
+    // players come after the first in the same step, so theirs is short: four
+    // full waits in a row would hold everybody's input back.
     std::unique_lock<std::timed_mutex> lock(peer_mutex_, std::defer_lock);
-    if (!lock.try_lock_for(std::chrono::milliseconds(8))) {
+    if (!lock.try_lock_for(std::chrono::milliseconds(player == 0 ? 8 : 2))) {
         input_drop_lock_++;
         return;
     }
@@ -2112,7 +2114,7 @@ void Engine::remove_gamepad(int index) {
     if (index < 1 || index >= kMaxPads || !last_pad_send_[index]) return;
     if (!peer_connected()) return;
     std::unique_lock<std::timed_mutex> lock(peer_mutex_, std::defer_lock);
-    if (!lock.try_lock_for(std::chrono::milliseconds(8))) return;
+    if (!lock.try_lock_for(std::chrono::milliseconds(2))) return;
     if (pad_announced_[index]) {
         send_on_channel_locked("control", xcloud::gamepad_changed(index, false));
         pad_announced_[index] = false;
@@ -2127,7 +2129,7 @@ bool Engine::send_touch(const xcloud::TouchEvent& touch) {
     const Uint64 backoff = input_backoff_until_.load(std::memory_order_relaxed);
     if (backoff && now < backoff) return false;
     std::unique_lock<std::timed_mutex> lock(peer_mutex_, std::defer_lock);
-    if (!lock.try_lock_for(std::chrono::milliseconds(8))) return false;
+    if (!lock.try_lock_for(std::chrono::milliseconds(2))) return false;
     const TierProfile profile = tier_profile(tier_);
     const int width = video_width() > 0 ? video_width() : profile.width;
     const int height = video_height() > 0 ? video_height() : profile.height;
