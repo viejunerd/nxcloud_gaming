@@ -34,8 +34,12 @@ only the old `.nro` has to be deleted by hand.
   **how long you have played** each game. The last one waits first in the list.
 - **Random game** out of what is listed, filters included.
 - **Saved filters**: keep a search of the Browse tab and go back to it.
-- **Library news**: games new since you last looked, and a notice before one of
-  your favorites leaves Game Pass.
+- **Library news**: the first time, the games added in the last week; from then
+  on, the ones new since you last looked. And a notice before one of your
+  favorites leaves Game Pass.
+- **Updates itself**: when a new version comes out here it says so, downloads it
+  while you are in the library, checks it and puts it in place. Switch 2 only
+  needs the app opened again; Switch 1 installs it as the app closes.
 - **Settings of each game**: any of them can have its own quality, buttons and
   the rest.
 - **Menu over the game** (**ZL + ZR + down**): volume, sharpness, vibration,
@@ -75,7 +79,7 @@ only the old `.nro` has to be deleted by hand.
 
 ## Install
 
-1. Copy `nxcloud-gaming.nro` (Switch 1) or `nxcloud-gaming-switch2.nro` (Switch 2) to `sdmc:/switch/` on your SD card (or send via Netloader / `nxlink`).
+1. From the [latest release](https://github.com/viejunerd/nxcloud_gaming/releases/latest), copy `nxcloud-gaming.nro` (Switch 1) or `nxcloud-gaming-switch2.nro` (Switch 2) to `sdmc:/switch/` on your SD card (or send via Netloader / `nxlink`).
 2. On Switch 1, launch **in title mode** — hold **R** while starting an installed game.
    (Applet mode does not have enough memory for hardware video decoding.)
    On Switch 2, launch `nxcloud-gaming-switch2.nro` from `ounce-hbmenu`.

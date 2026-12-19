@@ -1,10 +1,14 @@
 #pragma once
 
 #include <atomic>
+#include <cstdio>
+#include <functional>
 #include <string>
 #include <vector>
 
 namespace gnx {
+
+struct Download;
 
 struct HttpResponse {
     long status = 0;
@@ -27,6 +31,12 @@ public:
                       const std::vector<std::string>& headers = {});
     HttpResponse del(const std::string& url,
                      const std::vector<std::string>& headers = {});
+
+    // Adds to `out` what is at `url` from byte `from` on. `progress` gets how
+    // many bytes there are, those included. Throws unless it came whole; what
+    // did come is in the file.
+    void download(const std::string& url, std::FILE* out, long long from,
+                  const std::function<void(long long)>& progress);
 
     static std::string urlencode(const std::string& value);
 
@@ -53,7 +63,8 @@ public:
 private:
     HttpResponse request(const char* method, const std::string& url,
                          const std::string* body,
-                         const std::vector<std::string>& headers);
+                         const std::vector<std::string>& headers,
+                         Download* download = nullptr);
     void* curl_ = nullptr;  // CURL*
     std::atomic<bool>* abort_flag_ = nullptr;
 };

@@ -727,6 +727,7 @@ inline constexpr std::pair<const char*, const char*> kItalian[] = {
     {"New", "Nuovo"},
     {"new game", "gioco nuovo"},
     {"new games", "giochi nuovi"},
+    {"Latest additions ({}): {}", "Ultimi arrivi ({}): {}"},
     {"New since you last looked", "Nuovi dall'ultima visita"},
     {"{} leaves Game Pass on {}", "{} lascia il Game Pass il {}"},
     {"Game settings", "Impostazioni del gioco"},
@@ -734,6 +735,14 @@ inline constexpr std::pair<const char*, const char*> kItalian[] = {
     {"{} (general)", "{} (generale)"},
     {"As in general", "Come in generale"},
     {"Version {} is out: {}", "È uscita la versione {}: {}"},
+    {"Version {} is out: downloading it",
+     "È uscita la versione {}: download in corso"},
+    {"Version {} installed: close the app and open it again",
+     "Versione {} installata: chiudi l'app e riaprila"},
+    {"Version {} downloaded: close the app to install it",
+     "Versione {} scaricata: chiudi l'app per installarla"},
+    {"downloading {}: {} %", "download della {}: {} %"},
+    {"{} is ready: open the app again", "la {} è pronta: riapri l'app"},
     {"{} is out", "è uscita la {}"},
 
     // The menu over a game, more players and touch

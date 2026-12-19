@@ -66,6 +66,9 @@ std::vector<int> browse_games(const std::vector<Game>& games,
                               const BrowseState& state,
                               const std::string& query_key);
 
+// The game joined the subscription less than a week ago.
+bool added_lately(const Game& game);
+
 // The game has an announced exit from the subscription in the next weeks.
 bool leaving_soon(const Game& game);
 

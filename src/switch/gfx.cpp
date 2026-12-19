@@ -103,7 +103,11 @@ bool Gfx::resume() {
 #ifdef __SWITCH2__
     // On Switch 2, SDL_Window and OunceVK's EGLDisplay stay alive across the
     // GLES video stream so GSV1/nvservices are never re-delegated (which fails
-    // with 0x200f3 on a second open). Only the SDL_Renderer needs recreating.
+    // with 0x200f3 on a second open). Only the SDL_Renderer needs recreating,
+    // and the surface under it: the video leaves the window at its own size,
+    // 720p in handheld, where the menus would show as if zoomed in. EGL reads
+    // that size only when it makes a surface, and this has SDL make another.
+    if (window_) SDL_SetWindowSize(window_, kWidth, kHeight);
     return create_window_renderer();
 #else
     // Re-init the video subsystem we fully quit in suspend() -- only that

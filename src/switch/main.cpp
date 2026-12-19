@@ -23,6 +23,7 @@
 #include <map>
 #include <memory>
 #include <random>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -375,15 +376,23 @@ struct SavedFilters {
 #ifndef GNX_VERSION
 #define GNX_VERSION "dev"
 #endif
-// Where new versions come out ("owner/name"). The release workflow sets it.
+// Where new versions come out ("owner/name"), and this app's file in them.
 #ifndef GNX_REPOSITORY
 #define GNX_REPOSITORY ""
+#endif
+#ifdef __SWITCH2__
+#define GNX_ASSET "nxcloud-gaming-switch2.nro"
+#else
+#define GNX_ASSET "nxcloud-gaming.nro"
 #endif
 
 // What changed in the library: told once, and marked on the covers.
 struct News {
-    // Games that were not there before, by product id, and when they came.
-    std::map<std::string, std::int64_t> fresh;
+    // Games there were the last time the library was looked at, by product id.
+    // Empty: it never was.
+    std::set<std::string> known;
+    // The new ones since then, as long as the app is open. Not kept.
+    std::set<std::string> fresh;
     // Favorites whose way out of Game Pass was already told, with the date.
     std::map<std::string, std::string> leaving_told;
 };
@@ -460,8 +469,9 @@ struct App {
     std::atomic<int> refresh_state{kIdle};
     Uint32 refresh_not_before = 0;
     News news;
-    std::unique_ptr<UpdateCheck> updates;
-    bool update_told = false;
+    std::unique_ptr<Updater> updates;
+    Updater::State update_told = Updater::State::None;
+    std::string own_nro;  // this app's file, see find_own_nro()
     std::deque<std::string> notices;  // said one after another in the library
     std::string load_error;
     std::string gamertag;
@@ -833,10 +843,9 @@ News load_news() {
     std::ifstream in(user_path("news.json"));
     const json data = json::parse(in, nullptr, false);
     if (!data.is_object()) return news;
-    const json fresh = data.value("fresh", json::object());
-    for (const auto& item : fresh.items())
-        if (item.value().is_number_integer())
-            news.fresh[item.key()] = item.value().get<std::int64_t>();
+    const json known = data.value("known", json::array());
+    for (const json& id : known)
+        if (id.is_string()) news.known.insert(id.get<std::string>());
     const json told = data.value("leaving", json::object());
     for (const auto& item : told.items())
         if (item.value().is_string())
@@ -846,7 +855,7 @@ News load_news() {
 
 void save_news(const News& news) {
     std::ofstream out(user_path("news.json"), std::ios::trunc);
-    out << json{{"fresh", news.fresh}, {"leaving", news.leaving_told}}.dump();
+    out << json{{"known", news.known}, {"leaving", news.leaving_told}}.dump();
 }
 
 bool is_favorite(const App& app, const std::string& id) {
@@ -1209,41 +1218,55 @@ const std::string& shown_name(const Game& game) {
     return game.name.empty() ? game.title_id : game.name;
 }
 
+// Marks and announces the games of app.loaded that were not there the last
+// time, or the ones added this week if there was no last time. True: there is
+// something to save.
+bool find_new_games(App& app) {
+    News& news = app.news;
+    const bool first = news.known.empty();
+    // Old and about to be fetched again: what came meanwhile would pass for
+    // new however long ago it did.
+    if (first && app.loaded.cached &&
+        std::time(nullptr) - app.loaded.fetched > kRefreshAfter)
+        return false;
+    std::set<std::string> known;
+    std::vector<const Game*> found;
+    bool dated = false;
+    for (const Game& game : app.loaded.games) {
+        if (!game.playable() || game.product_id.empty()) continue;
+        known.insert(game.product_id);
+        dated = dated || !game.added.empty();
+        if (first ? added_lately(game) : !news.known.count(game.product_id))
+            found.push_back(&game);
+    }
+    // Nothing came, or not the dates: left for the next time.
+    if (known.empty() || (first && !dated)) return false;
+    if (!found.empty()) {
+        std::stable_sort(found.begin(), found.end(),
+                         [](const Game* a, const Game* b) {
+                             return a->added > b->added;
+                         });
+        for (const Game* game : found) news.fresh.insert(game->product_id);
+        std::string text = shown_name(*found[0]);
+        if (found.size() > 1) text += ", " + shown_name(*found[1]);
+        if (found.size() > 2) text += "…";
+        const int count = static_cast<int>(found.size());
+        app.notices.push_back(
+            first ? trf("Latest additions ({}): {}", std::to_string(count), text)
+                  : trn("new game", "new games", count) + ": " + text);
+    }
+    const bool changed = known != news.known;
+    news.known = std::move(known);
+    return changed;
+}
+
 // Puts what the worker brought in place of what is listed, and sees what is
 // new in it. The cursor stays on its game.
 void take_library(App& app) {
     const std::string at = app.cursor < static_cast<int>(app.visible.size())
                                ? app.games[app.visible[app.cursor]].product_id
                                : "";
-    const std::int64_t now = std::time(nullptr);
-    bool changed = false;
-    if (!app.loaded.cached && !app.games.empty()) {
-        std::unordered_set<std::string> before;
-        for (const Game& game : app.games)
-            if (game.playable()) before.insert(game.product_id);
-        std::vector<std::string> names;
-        for (const Game& game : app.loaded.games)
-            if (game.playable() && !game.product_id.empty() &&
-                !before.count(game.product_id)) {
-                app.news.fresh[game.product_id] = now;
-                names.push_back(shown_name(game));
-            }
-        if (!names.empty()) {
-            changed = true;
-            std::string text = names[0];
-            if (names.size() > 1) text += ", " + names[1];
-            if (names.size() > 2) text += "…";
-            app.notices.push_back(trn("new game", "new games",
-                                      static_cast<int>(names.size())) +
-                                  ": " + text);
-        }
-    }
-    for (auto it = app.news.fresh.begin(); it != app.news.fresh.end();) {
-        const bool old = now - it->second > 14 * 86400;
-        changed = changed || old;
-        it = old ? app.news.fresh.erase(it) : std::next(it);
-    }
-
+    bool changed = find_new_games(app);
     app.games = std::move(app.loaded.games);
     app.consoles = std::move(app.loaded.consoles);
     app.library_time = app.loaded.fetched;
@@ -1272,6 +1295,43 @@ void take_library(App& app) {
         }
 }
 
+std::string update_path() { return data_path("update.nro"); }
+
+// This app's .nro on the card, or "" if it is not there to be replaced: sent
+// over the network, or started by something that does not say from where.
+std::string find_own_nro(int argc, char** argv) {
+#ifdef __SWITCH__
+    const std::string started = argc > 0 && argv && argv[0] ? argv[0] : "";
+    for (const std::string& path :
+         {started, std::string("sdmc:/switch/" GNX_ASSET)}) {
+        if (path.empty()) continue;
+        const NroInfo info = nro_info(path);
+        if (info.name == "NXCloud Gaming" && info.version == GNX_VERSION)
+            return path;
+    }
+#else
+    (void)argc;
+    (void)argv;
+#endif
+    return "";
+}
+
+// A version that was downloaded takes the place of this one. Only with the
+// .nro closed, and on Switch 1 its shaders are read from it all along.
+bool install_downloaded(const std::string& own_nro) {
+    return !own_nro.empty() && can_install(update_path(), own_nro) &&
+           install_update(update_path(), own_nro);
+}
+
+bool install_now(App& app) {
+#ifdef __SWITCH2__
+    return install_downloaded(app.own_nro);
+#else
+    (void)app;
+    return false;
+#endif
+}
+
 // With the library on screen: keeps it up to date, and says what is new.
 void update_library_news(App& app) {
     const Uint32 ticks = SDL_GetTicks();
@@ -1287,14 +1347,31 @@ void update_library_news(App& app) {
         start_refresh(app);
     }
     if (!app.updates)  // now: before signing in there may be no connection
-        app.updates = std::make_unique<UpdateCheck>(GNX_REPOSITORY, GNX_VERSION);
-    if (!app.update_told) {
-        const std::string version = app.updates->available();
-        if (!version.empty()) {
-            app.update_told = true;
-            app.notices.push_back(
-                trf("Version {} is out: {}", version,
-                    "github.com/" GNX_REPOSITORY "/releases"));
+        app.updates = std::make_unique<Updater>(
+            GNX_REPOSITORY, GNX_ASSET, GNX_VERSION,
+            app.own_nro.empty() ? std::string() : update_path());
+    const Updater::Status update = app.updates->status();
+    if (update.state != app.update_told) {
+        app.update_told = update.state;
+        switch (update.state) {
+            case Updater::State::None: break;
+            case Updater::State::Available:
+                app.notices.push_back(
+                    trf("Version {} is out: {}", update.version,
+                        "github.com/" GNX_REPOSITORY "/releases"));
+                break;
+            case Updater::State::Downloading:
+                app.notices.push_back(
+                    trf("Version {} is out: downloading it", update.version));
+                break;
+            case Updater::State::Ready:
+                app.notices.push_back(
+                    install_now(app)
+                        ? trf("Version {} installed: close the app and open it "
+                              "again", update.version)
+                        : trf("Version {} downloaded: close the app to install "
+                              "it", update.version));
+                break;
         }
     }
     if (!app.notices.empty() && !app.skin.noticing()) {
@@ -2588,7 +2665,6 @@ void open_page(App& app, int game_index, bool random) {
     if (game.fresh) {  // seen: no longer new
         game.fresh = false;
         app.news.fresh.erase(game.product_id);
-        save_news(app.news);
     }
     app.scene = Scene::Detail;
 }
@@ -3222,10 +3298,25 @@ void draw_settings(App& app) {
                      kMargin, kFooterY - 36, gfx::FontSize::Small,
                      gfx::kFaint);
     std::vector<Hint> hints = {{"◀ ▶", "Change"}, {"B", "Back"}};
-    const std::string update = app.updates ? app.updates->available() : "";
-    const std::string about =
-        "NXCloud Gaming " GNX_VERSION +
-        (update.empty() ? "" : "  ·  " + trf("{} is out", update));
+    std::string update;
+    if (app.updates) {
+        const Updater::Status status = app.updates->status();
+        switch (status.state) {
+            case Updater::State::None: break;
+            case Updater::State::Available:
+                update = trf("{} is out", status.version);
+                break;
+            case Updater::State::Downloading:
+                update = trf("downloading {}: {} %", status.version,
+                             std::to_string(status.percent));
+                break;
+            case Updater::State::Ready:
+                update = trf("{} is ready: open the app again", status.version);
+                break;
+        }
+    }
+    const std::string about = "NXCloud Gaming " GNX_VERSION +
+                              (update.empty() ? "" : "  ·  " + update);
     if (current.id == SettingId::SignOut)
         hints[0] = {"A", app.signout_armed ? "Confirm sign out" : "Sign out",
                     true};
@@ -4399,10 +4490,13 @@ void update_skin_panel(App& app, Input input, SDL_Joystick* joystick) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    (void)argc;
-    (void)argv;
-
+    const std::string own_nro = find_own_nro(argc, argv);
 #ifdef __SWITCH__
+    // Downloaded the last time, and the app was closed from the HOME menu.
+    if (install_downloaded(own_nro) && envHasNextLoad()) {
+        envSetNextLoad(own_nro.c_str(), ("\"" + own_nro + "\"").c_str());
+        return 0;
+    }
     // The default UDP receive buffer is ~42 KB, too small to absorb a 1080p
     // keyframe burst. Bump only udp_rx_buf_size (to 512 KB) and keep everything
     // else at default so the transfer-memory total stays within the bsd:u
@@ -4430,6 +4524,7 @@ int main(int argc, char** argv) {
 #endif
 #endif
     App app;
+    app.own_nro = own_nro;
     if (!app.gfx.init()) return 1;
     app.ui_sound.init();  // menu navigation ticks (best-effort; ignored on fail)
     SDL_Joystick* joystick = SDL_JoystickOpen(0);
@@ -4479,6 +4574,13 @@ int main(int argc, char** argv) {
             app.engine->log_note("input| SDL joystick handle was stale, "
                                  "reopened");
 #endif
+
+        // A new version comes down only while the network has nothing better to
+        // do: not over a game, and the console has few TLS connections.
+        if (app.updates)
+            app.updates->allow(app.scene != Scene::Stream &&
+                               app.scene != Scene::Detail &&
+                               !app.worker.joinable());
 
         // A tap on the footer hint bar acts as that button press.
         if (input.touch) {
@@ -5269,6 +5371,7 @@ int main(int argc, char** argv) {
     romfsExit();
     breadcrumb("romfs exit");
 #endif
+    if (install_downloaded(own_nro)) breadcrumb("new version installed");
     plExit();
     breadcrumb("pl exit");
     socketExit();

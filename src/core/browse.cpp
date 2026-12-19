@@ -582,6 +582,10 @@ std::vector<int> browse_games(const std::vector<Game>& games,
     return indices;
 }
 
+bool added_lately(const Game& game) {
+    return game.added > day_from_now(-7) && game.added <= day_from_now(0);
+}
+
 bool leaving_soon(const Game& game) {
     // Checked against the clock rather than at download time, so a library
     // cached weeks ago does not keep announcing games that already left. The

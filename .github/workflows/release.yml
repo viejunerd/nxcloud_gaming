@@ -1,15 +1,14 @@
 name: release
 
+# By hand only: the releases of this repository carry the .nro built and checked
+# outside, and a build started by their tag would replace it.
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag (e.g. v1.0.31pre1-switch2)'
+        description: 'Release tag (e.g. v1.4.0)'
         required: true
-        default: 'v1.0.31pre1-switch2'
+        default: 'v1.4.0'
       prerelease:
         description: 'Publish as prerelease?'
         required: false

@@ -11,8 +11,8 @@ endif
 include $(DEVKITPRO)/libnx/switch_rules
 
 APP_TITLE   := NXCloud Gaming
-APP_AUTHOR  := rmrf404
-APP_VERSION := 1.3.0
+APP_AUTHOR  := viejunerd
+APP_VERSION := 1.4.0
 APP_ICON    := icon.jpg
 
 TARGET   := nxcloud-gaming
@@ -23,7 +23,7 @@ ROMFS    := romfs
 
 # Where new versions are announced from, "owner/name": empty, the app never asks.
 # The release workflow passes its own repository.
-UPDATE_REPOSITORY ?=
+UPDATE_REPOSITORY ?= viejunerd/nxcloud_gaming
 
 DEFINES := -DGNX_VERSION=\"$(APP_VERSION)\" -DGNX_REPOSITORY=\"$(UPDATE_REPOSITORY)\"
 
@@ -128,6 +128,16 @@ all: $(OUTPUT).nro
 $(OUTPUT).nro: $(OUTPUT).elf $(OUTPUT).nacp $(GNX_SHADERS)
 $(OUTPUT).elf: $(OFILES) $(GNX_STREAM_DEPS)
 $(OFILES): $(MAKEFILE_LIST)
+
+# As in switch_rules, and with the title and author in the last four of the 16
+# languages too, which nacptool leaves blank: Korean, both Chinese and Brazilian
+# Portuguese.
+$(OUTPUT).nacp: $(MAKEFILE_LIST)
+	@nacptool --create "$(APP_TITLE)" "$(APP_AUTHOR)" "$(APP_VERSION)" $@ $(NACPFLAGS)
+	@dd if=$@ of=$@.tail bs=768 count=4 status=none
+	@dd if=$@.tail of=$@ bs=768 seek=12 conv=notrunc status=none
+	@rm -f $@.tail
+	@echo built ... $(notdir $@)
 
 %.o: %.cpp
 	@echo $(notdir $<)

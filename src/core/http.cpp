@@ -7,7 +7,21 @@
 
 namespace gnx {
 
+struct Download {
+    std::FILE* out;
+    long long from;
+    const std::function<void(long long)>& progress;
+};
+
 namespace {
+
+size_t download_cb(char* ptr, size_t size, size_t nmemb, void* userdata) {
+    auto* to = static_cast<Download*>(userdata);
+    const size_t written = std::fwrite(ptr, 1, size * nmemb, to->out);
+    to->from += static_cast<long long>(written);
+    to->progress(to->from);
+    return written;
+}
 
 size_t write_cb(char* ptr, size_t size, size_t nmemb, void* userdata) {
     auto* out = static_cast<std::string*>(userdata);
@@ -67,9 +81,16 @@ HttpResponse Http::del(const std::string& url,
     return request("DELETE", url, nullptr, headers);
 }
 
+void Http::download(const std::string& url, std::FILE* out, long long from,
+                    const std::function<void(long long)>& progress) {
+    Download to{out, from, progress};
+    request("GET", url, nullptr, {"User-Agent: nxcloud-gaming"}, &to);
+}
+
 HttpResponse Http::request(const char* method, const std::string& url,
                            const std::string* body,
-                           const std::vector<std::string>& headers) {
+                           const std::vector<std::string>& headers,
+                           Download* download) {
     CURL* curl = static_cast<CURL*>(curl_);
     curl_easy_reset(curl);
 
@@ -90,6 +111,19 @@ HttpResponse Http::request(const char* method, const std::string& url,
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 15L);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
+    if (download) {
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, download_cb);
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, download);
+        curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
+        curl_easy_setopt(curl, CURLOPT_RESUME_FROM_LARGE,
+                         static_cast<curl_off_t>(download->from));
+        curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, nullptr);
+        // As long as it takes, while something comes.
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 0L);
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1000L);
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 30L);
+    }
     // The console's ssl service is initialised with three sessions for the
     // whole process (switch-curl calls sslInitialize(0x3)) and every TLS
     // connection takes one. libcurl otherwise keeps up to five alive per
