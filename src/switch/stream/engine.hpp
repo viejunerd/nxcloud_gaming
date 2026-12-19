@@ -99,6 +99,16 @@ public:
 #endif
     }
 
+    // Lines to upscale the video to (0 = no), on Switch 2. Before start() or
+    // while a stream is on; render thread.
+    void set_upscale(int lines) {
+#ifdef __SWITCH2__
+        gl_video_.set_upscale(lines);
+#else
+        (void)lines;
+#endif
+    }
+
     // Whether send_touch() will be used. Set before start(): the server is
     // told when the stream begins.
     void set_touch(bool enabled) { touch_ = enabled; }

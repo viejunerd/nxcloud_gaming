@@ -3,6 +3,7 @@
 #ifdef __SWITCH2__
 
 #include <switch.h>
+#include <EGL/egl.h>
 #include <GLES3/gl3.h>
 
 #define SDL_MAIN_HANDLED
@@ -13,6 +14,8 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+
+#include "upscale_shaders.hpp"
 
 namespace gnx::stream {
 
@@ -176,19 +179,72 @@ void GlesVideoRenderer::logf(const char* fmt, ...) {
     log_(buf);
 }
 
-void GlesVideoRenderer::maybe_update_output_mode() {
-    int mode = appletGetOperationMode();
-    if (mode == fb_mode_) return;
-    uint32_t w = (mode == AppletOperationMode_Console) ? 1920 : 1280;
-    uint32_t h = (mode == AppletOperationMode_Console) ? 1080 : 720;
-    fb_mode_ = mode;
-    if (w == fb_width_ && h == fb_height_) return;
-    fb_width_ = w;
-    fb_height_ = h;
-    nwindowSetDimensions(nwindowGetDefault(), fb_width_, fb_height_);
-    glViewport(0, 0, static_cast<GLsizei>(fb_width_),
-               static_cast<GLsizei>(fb_height_));
-    logf("gles: output mode changed -> %ux%u", fb_width_, fb_height_);
+// The size of the image given to the console: 1080p, the handheld screen's own
+// and the least a TV gets, or more if the video is to be upscaled to more and
+// the TV takes it.
+void GlesVideoRenderer::pick_output_size() {
+    int height = 1080;
+    s32 screen_w = 0, screen_h = 0;
+    if (appletGetOperationMode() == AppletOperationMode_Console &&
+        R_SUCCEEDED(appletGetDefaultDisplayResolution(&screen_w, &screen_h)))
+        screen_height_ = screen_h;
+    else
+        screen_height_ = 1080;
+    if (!full_hd_only_)
+        height = std::clamp(std::min(upscale_, screen_height_), 1080, 2160);
+    want_height_ = static_cast<uint32_t>(height);
+    want_width_ = want_height_ * 16 / 9;
+}
+
+// Follows docking, undocking and the setting. False: the surface does not have
+// its new size yet, and what is drawn on it would be cut.
+bool GlesVideoRenderer::update_output_size() {
+    const uint32_t width = want_width_, height = want_height_;
+    // Once a second besides: after docking, the TV's size takes a moment.
+    const uint32_t ticks = SDL_GetTicks();
+    const int mode = appletGetOperationMode();
+    if (mode != sized_for_mode_ || upscale_ != sized_for_upscale_ ||
+        SDL_TICKS_PASSED(ticks, next_size_check_)) {
+        sized_for_mode_ = mode;
+        sized_for_upscale_ = upscale_;
+        next_size_check_ = ticks + 1000;
+        pick_output_size();
+    }
+    if (width != want_width_ || height != want_height_) {
+        // The driver makes the surface again when the window changes.
+        nwindowSetDimensions(nwindowGetDefault(), want_width_, want_height_);
+        wait_frames_ = 5;
+        logf("gles: output %ux%u (screen %d lines)", want_width_, want_height_,
+             screen_height_);
+    }
+    EGLint surface_w = 0, surface_h = 0;
+    EGLSurface surface = eglGetCurrentSurface(EGL_DRAW);
+    if (eglQuerySurface(eglGetCurrentDisplay(), surface, EGL_WIDTH, &surface_w) &&
+        eglQuerySurface(eglGetCurrentDisplay(), surface, EGL_HEIGHT, &surface_h) &&
+        surface_w > 0 && surface_h > 0) {
+        fb_width_ = surface_w;
+        fb_height_ = surface_h;
+    }
+    if (fb_height_ == static_cast<int>(want_height_)) {
+        wait_frames_ = 0;
+        return true;
+    }
+    if (wait_frames_ > 0 && --wait_frames_ == 0)
+        logf("gles: the surface stays at %dx%d", fb_width_, fb_height_);
+    return wait_frames_ == 0;  // it never came: drawn to the size there is
+}
+
+// Shows what was drawn. If the console has no room for a surface this big, it
+// goes back to 1080p for the rest of the session.
+void GlesVideoRenderer::present() {
+    const bool big = want_height_ > 1080;
+    if (big) SDL_ClearError();
+    SDL_GL_SwapWindow(window_);
+    if (big && *SDL_GetError()) {
+        logf("gles: %ux%u failed: %s", want_width_, want_height_, SDL_GetError());
+        full_hd_only_ = true;
+        next_size_check_ = SDL_GetTicks();
+    }
 }
 
 bool GlesVideoRenderer::init(SDL_Window* window) {
@@ -199,10 +255,15 @@ bool GlesVideoRenderer::init(SDL_Window* window) {
     }
     window_ = window;
 
-    fb_mode_ = appletGetOperationMode();
-    fb_width_ = (fb_mode_ == AppletOperationMode_Console) ? 1920 : 1280;
-    fb_height_ = (fb_mode_ == AppletOperationMode_Console) ? 1080 : 720;
-    nwindowSetDimensions(nwindowGetDefault(), fb_width_, fb_height_);
+    full_hd_only_ = false;
+    next_size_check_ = SDL_GetTicks();
+    wait_frames_ = 0;
+    pick_output_size();
+    // This has SDL make the window's surface again, with that size.
+    SDL_SetWindowSize(window_, static_cast<int>(want_width_),
+                      static_cast<int>(want_height_));
+    fb_width_ = static_cast<int>(want_width_);
+    fb_height_ = static_cast<int>(want_height_);
 
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -232,6 +293,24 @@ bool GlesVideoRenderer::init(SDL_Window* window) {
 
     glUseProgram(hud_prog_);
     glUniform1i(glGetUniformLocation(hud_prog_, "hudTex"), 0);
+
+    // Without these two the video is only not upscaled.
+    easu_prog_ = build_program(kVertexShaderSrc, kEasuFragmentSrc);
+    rcas_prog_ = build_program(kVertexShaderSrc, kRcasFragmentSrc);
+    if (easu_prog_ && rcas_prog_) {
+        glUseProgram(easu_prog_);
+        glUniform1i(glGetUniformLocation(easu_prog_, "plane0"), 0);
+        glUniform1i(glGetUniformLocation(easu_prog_, "plane1"), 1);
+        loc_easu_yuvmat_ = glGetUniformLocation(easu_prog_, "uYuvMat");
+        loc_easu_offset_ = glGetUniformLocation(easu_prog_, "uOffset");
+        glUseProgram(rcas_prog_);
+        glUniform1i(glGetUniformLocation(rcas_prog_, "image"), 0);
+        loc_rcas_sharp_ = glGetUniformLocation(rcas_prog_, "uSharp");
+    } else {
+        logf("gles: upscaling shaders failed");
+        if (easu_prog_) glDeleteProgram(easu_prog_), easu_prog_ = 0;
+        if (rcas_prog_) glDeleteProgram(rcas_prog_), rcas_prog_ = 0;
+    }
 
     glGenVertexArrays(1, &vao_);
     glBindVertexArray(vao_);
@@ -286,10 +365,9 @@ bool GlesVideoRenderer::init(SDL_Window* window) {
         if (!hud_font_) logf("gles: HUD font unavailable (panel only)");
     }
 
-    glViewport(0, 0, static_cast<GLsizei>(fb_width_),
-               static_cast<GLsizei>(fb_height_));
     initialized_ = true;
-    logf("gles: initialized (%ux%u, GL %s)", fb_width_, fb_height_,
+    logf("gles: initialized (%dx%d, screen %d lines, GL %s)", fb_width_,
+         fb_height_, screen_height_,
          reinterpret_cast<const char*>(glGetString(GL_VERSION)));
     return true;
 }
@@ -304,11 +382,14 @@ void GlesVideoRenderer::shutdown() {
         if (y_tex_) glDeleteTextures(1, &y_tex_), y_tex_ = 0;
         if (uv_tex_) glDeleteTextures(1, &uv_tex_), uv_tex_ = 0;
         if (hud_tex_) glDeleteTextures(1, &hud_tex_), hud_tex_ = 0;
+        drop_target();
         if (vbo_) glDeleteBuffers(1, &vbo_), vbo_ = 0;
         if (hud_vbo_) glDeleteBuffers(1, &hud_vbo_), hud_vbo_ = 0;
         if (vao_) glDeleteVertexArrays(1, &vao_), vao_ = 0;
         if (video_prog_) glDeleteProgram(video_prog_), video_prog_ = 0;
         if (hud_prog_) glDeleteProgram(hud_prog_), hud_prog_ = 0;
+        if (easu_prog_) glDeleteProgram(easu_prog_), easu_prog_ = 0;
+        if (rcas_prog_) glDeleteProgram(rcas_prog_), rcas_prog_ = 0;
         SDL_GL_MakeCurrent(window_, nullptr);
         SDL_GL_DeleteContext(gl_ctx_);
         gl_ctx_ = nullptr;
@@ -334,6 +415,62 @@ bool GlesVideoRenderer::ensure_textures(int width, int height) {
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RG8, (width + 1) / 2, (height + 1) / 2, 0,
                  GL_RG, GL_UNSIGNED_BYTE, nullptr);
     return true;
+}
+
+void GlesVideoRenderer::drop_target() {
+    if (target_fbo_) glDeleteFramebuffers(1, &target_fbo_), target_fbo_ = 0;
+    if (target_tex_) glDeleteTextures(1, &target_tex_), target_tex_ = 0;
+    target_w_ = target_h_ = 0;
+}
+
+// Somewhere to leave the upscaled image for RCAS to read.
+bool GlesVideoRenderer::ensure_target(int width, int height) {
+    if (width == target_w_ && height == target_h_) return target_fbo_ != 0;
+    drop_target();
+    target_w_ = width;  // also if it fails, not to try on every frame
+    target_h_ = height;
+    glGenTextures(1, &target_tex_);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, target_tex_);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glGenFramebuffers(1, &target_fbo_);
+    glBindFramebuffer(GL_FRAMEBUFFER, target_fbo_);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                           target_tex_, 0);
+    const bool ok =
+        glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (!ok) {
+        logf("gles: no room for RCAS at %dx%d", width, height);
+        glDeleteFramebuffers(1, &target_fbo_), target_fbo_ = 0;
+        glDeleteTextures(1, &target_tex_), target_tex_ = 0;
+    }
+    return ok;
+}
+
+void GlesVideoRenderer::set_colors(const Switch2Frame* frame, int yuvmat,
+                                   int offset) {
+    glUniformMatrix3fv(yuvmat, 1, GL_FALSE,
+                       color_matrix(frame->colorspace, frame->color_full));
+    glUniform3f(offset, frame->color_full ? 0.0f : (16.0f / 255.0f),
+                128.0f / 255.0f, 128.0f / 255.0f);
+}
+
+void GlesVideoRenderer::draw_quad(uint32_t buffer) {
+    glBindVertexArray(vao_);
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex),
+                          reinterpret_cast<void*>(offsetof(Vertex, x)));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex),
+                          reinterpret_cast<void*>(offsetof(Vertex, u)));
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
 void GlesVideoRenderer::blit_text(const char* s, int x, int y) {
@@ -405,17 +542,22 @@ void GlesVideoRenderer::update_hud(const Switch2Frame* frame) {
         fps_frames_ = 0;
         fps_tick_ = now;
     }
+    char size[48];
+    if (easu_prog_ && upscale_ > frame->height && fb_height_ > frame->height)
+        std::snprintf(size, sizeof(size), "%dx%d > %dx%d", frame->width,
+                      frame->height, fb_width_, fb_height_);
+    else
+        std::snprintf(size, sizeof(size), "%dx%d", frame->width, frame->height);
     char buf[160];
     if (net_valid_.load(std::memory_order_relaxed)) {
         std::snprintf(buf, sizeof(buf),
-                      "%dx%d\n%.0f fps  %.1f Mbps\nloss %.1f%%  buf %dms",
-                      frame->width, frame->height, fps_,
+                      "%s\n%.0f fps  %.1f Mbps\nloss %.1f%%  buf %dms",
+                      size, fps_,
                       net_mbps_.load(std::memory_order_relaxed),
                       net_loss_.load(std::memory_order_relaxed),
                       net_buffer_ms_.load(std::memory_order_relaxed));
     } else {
-        std::snprintf(buf, sizeof(buf), "%dx%d\n%.0f fps", frame->width,
-                      frame->height, fps_);
+        std::snprintf(buf, sizeof(buf), "%s\n%.0f fps", size, fps_);
     }
     std::string text;
     if (notice_on_.load(std::memory_order_relaxed)) {
@@ -432,7 +574,14 @@ void GlesVideoRenderer::update_hud(const Switch2Frame* frame) {
 
 bool GlesVideoRenderer::render(const Switch2Frame* frame) {
     if (!initialized_ || !frame) return false;
-    maybe_update_output_mode();
+    const bool sized = update_output_size();
+    if (!sized) {
+        // Black for a frame or two, while the surface takes its new size.
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        present();
+        return true;
+    }
     if (!ensure_textures(frame->width, frame->height)) return false;
 
     if (!logged_surface_) {
@@ -460,30 +609,40 @@ bool GlesVideoRenderer::render(const Switch2Frame* frame) {
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
     glDisable(GL_BLEND);
+    glViewport(0, 0, fb_width_, fb_height_);
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
-    glUseProgram(video_prog_);
-    glUniformMatrix3fv(loc_yuvmat_, 1, GL_FALSE,
-                       color_matrix(frame->colorspace, frame->color_full));
-    float y_off = frame->color_full ? 0.0f : (16.0f / 255.0f);
-    glUniform3f(loc_offset_, y_off, 128.0f / 255.0f, 128.0f / 255.0f);
-
-    static constexpr float kSharpStrength[4] = {0.0f, 0.60f, 1.20f, 2.0f};
-    static constexpr float kSharpOvershoot[4] = {0.0f, 0.02f, 0.035f, 0.05f};
-    glUniform4f(loc_sharp_, kSharpStrength[sharpness_],
-                kSharpOvershoot[sharpness_], 1.0f / (float)frame->width,
-                1.0f / (float)frame->height);
-
-    glBindVertexArray(vao_);
-    glBindBuffer(GL_ARRAY_BUFFER, vbo_);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex),
-                          reinterpret_cast<void*>(offsetof(Vertex, x)));
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex),
-                          reinterpret_cast<void*>(offsetof(Vertex, u)));
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    const float y_px = 1.0f / static_cast<float>(frame->height);
+    const float x_px = 1.0f / static_cast<float>(frame->width);
+    if (easu_prog_ && upscale_ > frame->height && fb_height_ > frame->height) {
+        // Upscaled, and sharpened after it by RCAS: each step down from High
+        // halves it.
+        static constexpr float kRcasSharp[4] = {0.0f, 0.25f, 0.5f, 1.0f};
+        const bool sharpen =
+            sharpness_ > 0 && ensure_target(fb_width_, fb_height_);
+        if (sharpen) glBindFramebuffer(GL_FRAMEBUFFER, target_fbo_);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, y_tex_);
+        glUseProgram(easu_prog_);
+        set_colors(frame, loc_easu_yuvmat_, loc_easu_offset_);
+        draw_quad(vbo_);
+        if (sharpen) {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glBindTexture(GL_TEXTURE_2D, target_tex_);
+            glUseProgram(rcas_prog_);
+            glUniform1f(loc_rcas_sharp_, kRcasSharp[sharpness_]);
+            draw_quad(vbo_);
+        }
+    } else {
+        glUseProgram(video_prog_);
+        set_colors(frame, loc_yuvmat_, loc_offset_);
+        static constexpr float kSharpStrength[4] = {0.0f, 0.60f, 1.20f, 2.0f};
+        static constexpr float kSharpOvershoot[4] = {0.0f, 0.02f, 0.035f, 0.05f};
+        glUniform4f(loc_sharp_, kSharpStrength[sharpness_],
+                    kSharpOvershoot[sharpness_], x_px, y_px);
+        draw_quad(vbo_);
+    }
 
     if (hud_enabled_ || notice_on_.load(std::memory_order_relaxed)) {
         update_hud(frame);
@@ -498,15 +657,10 @@ bool GlesVideoRenderer::render(const Switch2Frame* frame) {
         glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE,
                             GL_ONE_MINUS_SRC_ALPHA);
         glUseProgram(hud_prog_);
-        glBindBuffer(GL_ARRAY_BUFFER, hud_vbo_);
-        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex),
-                              reinterpret_cast<void*>(offsetof(Vertex, x)));
-        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex),
-                              reinterpret_cast<void*>(offsetof(Vertex, u)));
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        draw_quad(hud_vbo_);
     }
 
-    SDL_GL_SwapWindow(window_);
+    present();
     return true;
 }
 

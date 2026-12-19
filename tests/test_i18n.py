@@ -53,7 +53,7 @@ def used():
             texts |= {join('"%s"' % t)
                       for t in re.findall(r'[?:] "((?:[^"\\]|\\.)*)"', call)}
     for name in ("kTabNames", "kQualityLabels", "kMappingLabels",
-                 "kSharpnessLabels", "kDeadzoneLabels", "kNexusLabels",
+                 "kSharpnessLabels", "kUpscaleLabels", "kDeadzoneLabels", "kNexusLabels",
                  "kVibrationLabels", "kRegionLabels"):
         block = between(main, f"const char* {name}[", "};")
         texts |= {join('"%s"' % t) for t in re.findall(r'"([^"]*)"', block)}

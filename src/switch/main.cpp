@@ -20,6 +20,7 @@
 #include <ctime>
 #include <deque>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <random>
@@ -301,6 +302,7 @@ struct Settings {
     // extra latency ("Video pacing" row / "smooth" in settings.json).
     bool smooth = false;
     int sharpness = 0;  // luma sharpening: 0=Off, 1=Low, 2=Medium, 3=High
+    int upscale = 0;    // index into kUpscaleLines (Switch 2)
     int debug_hud = 0;  // 0=off, 1=on: on-screen debug overlay while streaming
     int deadzone = 0;   // stick deadzone: index into kDeadzoneLabels/Values
     int nexus = 0;      // Xbox guide button combo: index into kNexusLabels
@@ -313,6 +315,13 @@ constexpr int kLanguageCount = 30;
 constexpr int kVibrationLevels = 4;
 constexpr int kDeadzoneLevels = 5;
 constexpr int kNexusModes = 4;
+constexpr int kUpscaleLevels = 4;
+// Switch 1 gives 1080p at most, and its renderer does not upscale.
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
+constexpr bool kCanUpscale = false;
+#else
+constexpr bool kCanUpscale = true;
+#endif
 
 Settings load_settings();
 void save_settings(const Settings& settings);
@@ -543,6 +552,8 @@ Settings settings_from(const json& data, Settings settings) {
     settings.volume = std::clamp(data.value("volume", settings.volume), 0.5f, 4.0f);
     settings.smooth = data.value("smooth", settings.smooth);
     settings.sharpness = std::clamp(data.value("sharpness", settings.sharpness), 0, 3);
+    settings.upscale =
+        std::clamp(data.value("upscale", settings.upscale), 0, kUpscaleLevels - 1);
     settings.debug_hud = std::clamp(data.value("debug_hud", settings.debug_hud), 0, 1);
     settings.deadzone =
         std::clamp(data.value("deadzone", settings.deadzone), 0, kDeadzoneLevels - 1);
@@ -570,6 +581,7 @@ json settings_json(const Settings& settings) {
                 {"volume", settings.volume},
                 {"smooth", settings.smooth},
                 {"sharpness", settings.sharpness},
+                {"upscale", settings.upscale},
                 {"debug_hud", settings.debug_hud},
                 {"deadzone", settings.deadzone},
                 {"nexus", settings.nexus},
@@ -1653,6 +1665,8 @@ const char* kQualityLabels[3] = {"720p", "1080p", "1080p high bitrate"};
 const char* kMappingLabels[2] = {"Positional (Switch A = Xbox B)",
                                  "Match labels (Switch A = Xbox A)"};
 const char* kSharpnessLabels[4] = {"Off", "Low", "Medium", "High"};
+const char* kUpscaleLabels[kUpscaleLevels] = {"Off", "1080p", "1440p", "2160p"};
+const int kUpscaleLines[kUpscaleLevels] = {0, 1080, 1440, 2160};
 // Deadzone as a fraction of full stick travel. Below the threshold the axis
 // reports zero; above it, travel is rescaled so the stick still reaches full
 // deflection at the edge instead of just losing its first few percent.
@@ -1710,6 +1724,7 @@ void launch_stream(App& app, bool home) {
     app.engine->set_pacing(app.play_settings.smooth ? stream::VideoPacing::Smooth
                                                : stream::VideoPacing::Steady);
     app.engine->set_sharpness(app.play_settings.sharpness);
+    app.engine->set_upscale(kUpscaleLines[app.play_settings.upscale]);
     app.engine->set_debug_hud(app.play_settings.debug_hud != 0);
     app.engine->set_touch(app.play_settings.touch);
     if (app.launching_home)
@@ -3077,7 +3092,7 @@ void draw_accounts(App& app) {
 // The rows of Settings, in the order they are listed.
 enum class SettingId {
     Style, Look, UiLanguage, Quality, Mapping, Vibration, Region, Language, Volume, Pacing,
-    Sharpness, Deadzone, Nexus, Players, Touch, Source, DebugHud, Accounts, SignOut
+    Upscale, Sharpness, Deadzone, Nexus, Players, Touch, Source, DebugHud, Accounts, SignOut
 };
 
 struct SettingRow {
@@ -3099,6 +3114,7 @@ const char* game_setting_key(SettingId id) {
         case SettingId::Language: return "language";
         case SettingId::Volume: return "volume";
         case SettingId::Pacing: return "smooth";
+        case SettingId::Upscale: return "upscale";
         case SettingId::Sharpness: return "sharpness";
         case SettingId::Deadzone: return "deadzone";
         case SettingId::Nexus: return "nexus";
@@ -3150,6 +3166,9 @@ std::vector<SettingRow> setting_rows(const App& app) {
         {SettingId::Pacing, "Video pacing", tr(set.smooth ? "Smooth" : "Standard"),
          "Smooth evens motion out by holding one frame in reserve —",
          "steadier 30 fps scenes for about one frame of extra lag."},
+        {SettingId::Upscale, "Upscaling", tr(kUpscaleLabels[set.upscale]),
+         "Redraws the video with more lines (FSR 1) for a 1440p or 4K TV.",
+         "The handheld screen is 1080p: there it only helps 720p video."},
         {SettingId::Sharpness, "Sharpness", tr(kSharpnessLabels[set.sharpness]),
          "Sharpens the streamed image, which is a touch soft at",
          "cloud bitrates. Low is subtle; High can ring on edges."},
@@ -3166,6 +3185,12 @@ std::vector<SettingRow> setting_rows(const App& app) {
          "Experimental: one finger on the screen reaches the game, for",
          "those made for touch. Takes effect on next launch."},
     };
+    if (!kCanUpscale)
+        rows.erase(std::remove_if(rows.begin(), rows.end(),
+                                  [](const SettingRow& row) {
+                                      return row.id == SettingId::Upscale;
+                                  }),
+                   rows.end());
     if (!app.settings_game.empty()) {
         rows.erase(std::remove_if(rows.begin(), rows.end(),
                                   [](const SettingRow& row) {
@@ -4133,9 +4158,17 @@ void update_detail(App& app, Input input, SDL_Joystick* joystick) {
 // ---- the menu over a game ------------------------------------------------------
 
 enum class MenuRow {
-    Resume, Volume, Sharpness, Vibration, Buttons, Stats, XboxButton, Leave
+    Resume, Volume, Sharpness, Vibration, Buttons, Stats, XboxButton, Leave,
+    Upscale  // kMenuOrder says where each one goes
 };
-constexpr int kMenuRows = 8;
+constexpr MenuRow kMenuOrder[] = {
+    MenuRow::Resume, MenuRow::Volume,
+#if !defined(__SWITCH__) || defined(__SWITCH2__)  // as kCanUpscale
+    MenuRow::Upscale,
+#endif
+    MenuRow::Sharpness, MenuRow::Vibration, MenuRow::Buttons, MenuRow::Stats,
+    MenuRow::XboxButton, MenuRow::Leave};
+constexpr int kMenuRows = static_cast<int>(std::size(kMenuOrder));
 
 // What it says: where it is, and the row chosen between its neighbours. It has
 // four short lines, the room there is over the video.
@@ -4143,12 +4176,16 @@ std::string menu_text(const App& app) {
     const Settings& set = app.play_settings;
     auto row_text = [&](int index, bool chosen) {
         std::string label, value;
-        switch (static_cast<MenuRow>(index)) {
+        switch (kMenuOrder[index]) {
             case MenuRow::Resume: label = tr("Back to the game"); break;
             case MenuRow::Volume:
                 label = tr("Volume");
                 value = std::to_string(
                             static_cast<int>(set.volume * 100 + 0.5f)) + "%";
+                break;
+            case MenuRow::Upscale:
+                label = tr("Upscaling");
+                value = tr(kUpscaleLabels[set.upscale]);
                 break;
             case MenuRow::Sharpness:
                 label = tr("Sharpness");
@@ -4201,7 +4238,7 @@ bool update_menu(App& app, const Input& input) {
     Settings& set = app.play_settings;
     menu.row = (menu.row + (input.down ? 1 : 0) - (input.up ? 1 : 0) +
                 kMenuRows) % kMenuRows;
-    const MenuRow row = static_cast<MenuRow>(menu.row);
+    const MenuRow row = kMenuOrder[menu.row];
     const bool acts = row == MenuRow::Resume || row == MenuRow::XboxButton ||
                       row == MenuRow::Leave;
     // On a row with a value A goes to the next one.
@@ -4216,6 +4253,10 @@ bool update_menu(App& app, const Input& input) {
             case MenuRow::Volume:
                 set.volume = std::clamp(set.volume + step * 0.5f, 0.5f, 4.0f);
                 keep_play_setting(app, "volume");
+                break;
+            case MenuRow::Upscale:
+                turn(set.upscale, kUpscaleLevels);
+                keep_play_setting(app, "upscale");
                 break;
             case MenuRow::Sharpness:
                 turn(set.sharpness, 4);
@@ -4984,6 +5025,9 @@ int main(int argc, char** argv) {
                                 set.volume + direction * 0.5f, 0.5f, 4.0f);
                             break;
                         case SettingId::Pacing: set.smooth = !set.smooth; break;
+                        case SettingId::Upscale:
+                            turn(set.upscale, kUpscaleLevels);
+                            break;
                         case SettingId::Sharpness: turn(set.sharpness, 4); break;
                         case SettingId::Deadzone:
                             turn(set.deadzone, kDeadzoneLevels);
@@ -5110,6 +5154,8 @@ int main(int argc, char** argv) {
                         app.engine->change_audio_gain(app.play_settings.volume);
                         app.engine->change_sharpness(
                             app.play_settings.sharpness);
+                        app.engine->set_upscale(
+                            kUpscaleLines[app.play_settings.upscale]);
                         app.engine->set_debug_hud(app.settings.debug_hud != 0);
                     } else {
                         app.menu.latch = menu_combo;

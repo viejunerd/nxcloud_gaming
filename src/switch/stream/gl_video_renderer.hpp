@@ -2,8 +2,8 @@
 
 // OpenGL ES 3.0 video renderer for Switch 2 (OunceVK via SDL2 GL context).
 // Uploads pitch-linear NV12 frames from libounce's hardware VideoDecoder into
-// R8/RG8 textures and performs YUV->RGB conversion + luma unsharp-masking +
-// HUD overlay on the GPU.
+// R8/RG8 textures and performs YUV->RGB conversion + upscaling (FSR 1) or luma
+// unsharp-masking + HUD overlay on the GPU.
 
 #include <SDL2/SDL.h>
 
@@ -37,6 +37,10 @@ public:
         sharpness_ = level < 0 ? 0 : (level > 3 ? 3 : level);
     }
 
+    // Lines to upscale the video to (1080, 1440, 2160; 0 = no upscaling), as
+    // far as the screen goes. It can change while streaming. Render thread.
+    void set_upscale(int lines) { upscale_ = lines; }
+
     void set_hud_enabled(bool e) { hud_enabled_ = e; }
 
     void set_notice(const std::string& text) {
@@ -61,8 +65,14 @@ public:
 
 private:
     void logf(const char* fmt, ...);
-    void maybe_update_output_mode();
+    void pick_output_size();
+    bool update_output_size();
+    void present();
     bool ensure_textures(int width, int height);
+    bool ensure_target(int width, int height);
+    void drop_target();
+    void set_colors(const Switch2Frame* frame, int yuvmat, int offset);
+    void draw_quad(uint32_t buffer);
     void update_hud(const Switch2Frame* frame);
     void rasterize_hud();
     void blit_text(const char* s, int x, int y);
@@ -72,22 +82,41 @@ private:
     SDL_Window* window_ = nullptr;
     SDL_GLContext gl_ctx_ = nullptr;
 
-    uint32_t fb_width_ = 1280;
-    uint32_t fb_height_ = 720;
-    int fb_mode_ = -1;
+    // The size asked for the window, and the one its surface has: it takes a
+    // frame or two to follow.
+    uint32_t want_width_ = 1920;
+    uint32_t want_height_ = 1080;
+    int fb_width_ = 1920;
+    int fb_height_ = 1080;
+    int wait_frames_ = 0;
+    int screen_height_ = 0;
+    uint32_t next_size_check_ = 0;
+    bool full_hd_only_ = false;  // a bigger surface could not be had
+    int upscale_ = 0;
+    int sized_for_mode_ = -1;
+    int sized_for_upscale_ = -1;
 
     uint32_t video_prog_ = 0;
     uint32_t hud_prog_ = 0;
+    uint32_t easu_prog_ = 0;
+    uint32_t rcas_prog_ = 0;
     uint32_t vao_ = 0;
     uint32_t vbo_ = 0;
     uint32_t hud_vbo_ = 0;
     uint32_t y_tex_ = 0;
     uint32_t uv_tex_ = 0;
     uint32_t hud_tex_ = 0;
+    uint32_t target_tex_ = 0;  // the upscaled image, on its way to RCAS
+    uint32_t target_fbo_ = 0;
+    int target_w_ = 0;
+    int target_h_ = 0;
 
     int loc_yuvmat_ = -1;
     int loc_offset_ = -1;
     int loc_sharp_ = -1;
+    int loc_easu_yuvmat_ = -1;
+    int loc_easu_offset_ = -1;
+    int loc_rcas_sharp_ = -1;
 
     int tex_w_ = 0;
     int tex_h_ = 0;

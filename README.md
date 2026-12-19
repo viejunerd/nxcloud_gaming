@@ -2,7 +2,6 @@
 
 # NXCloud Gaming
 
-
 A standalone, open-source **Xbox Cloud Gaming (xCloud) client for the Nintendo
 Switch and Nintendo Switch 2** (homebrew). Sign in with your Microsoft account
 and stream your Game Pass library natively — WebRTC connection, hardware H.264
@@ -41,8 +40,11 @@ only the old `.nro` has to be deleted by hand.
   needs the app opened again; Switch 1 installs it as the app closes.
 - **Settings of each game**: any of them can have its own quality, buttons and
   the rest.
-- **Menu over the game** (**ZL + ZR + down**): volume, sharpness, vibration,
-  button layout, debug HUD and the Xbox button.
+- **Upscaling up to 4K** (Switch 2, off by default, in Settings and in the menu
+  over the game): AMD FSR 1 to 1080p, 1440p or 2160p, sharpened by *Sharpness*.
+  It is for a 1440p or 4K TV; the handheld screen is 1080p.
+- **Menu over the game** (**ZL + ZR + down**): volume, upscaling, sharpness,
+  vibration, button layout, debug HUD and the Xbox button.
 - **Up to four players**: the controllers paired with the console as players 2,
   3 and 4 play too, in games that allow it. Only the first one vibrates.
 - **Touch in games** (experimental, off by default, in Settings): one finger on
@@ -200,6 +202,7 @@ NXCloud Gaming builds on these open-source projects:
 | [SDL2](https://libsdl.org), SDL2_ttf, SDL2_image | zlib | UI rendering, input |
 | [Opus](https://opus-codec.org) | BSD-3 | Audio decoding |
 | [libcurl](https://curl.se) | curl | HTTPS |
+| [AMD FSR 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR) | MIT | Upscaling of the video (Switch 2) |
 | [QuickJS-ng](https://github.com/quickjs-ng/quickjs) | MIT | Runs the styles' layouts |
 | [nlohmann/json](https://github.com/nlohmann/json) | MIT | JSON |
 | [devkitPro / libnx](https://devkitpro.org) | various | Switch toolchain and OS interface |
