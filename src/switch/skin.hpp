@@ -68,7 +68,8 @@ public:
     static void plain_palette();  // ... the app's own, over a video
 
     void draw(gfx::Gfx& gfx, const SkinView& view, float dt);
-    void notice(std::string text);  // a line shown for a moment
+    void notice(std::string text, float seconds = 2.2f);  // shown for a moment
+    bool noticing() const { return notice_left_ > 0; }
     void draw_notice(gfx::Gfx& gfx, float dt);
 
     // Moves the selection as the style is laid out. False: it did not move.

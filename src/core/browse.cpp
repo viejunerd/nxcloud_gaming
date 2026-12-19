@@ -51,6 +51,7 @@ const Label kFixedLabels[] = {
     {"a:owned", "Games you own"},
     {"a:ads", "Free with ads"},
     {"c:popular", "Most popular on cloud"},
+    {"c:new", "New since you last looked"},
     {"c:leaving", "Leaving Game Pass soon"},
     {"s:ultimate", "Game Pass Ultimate"},
     {"s:premium", "Game Pass Premium"},
@@ -311,6 +312,7 @@ bool has_tag(const Game& game, const std::string& tag) {
     if (tag == "a:gamepass") return game.in_subscription;
     if (tag == "a:ads") return game.ad_playable;
     if (tag == "c:popular") return game.popular_rank > 0;
+    if (tag == "c:new") return game.fresh;
     if (tag == "c:leaving") return leaving_soon(game);
     if (tag[0] == '$') {
         double p = game.price;
@@ -586,6 +588,10 @@ bool leaving_soon(const Game& game) {
     // upper bound drops the store's "never" (dates in 2099).
     return !game.leaving.empty() && game.leaving >= day_from_now(0) &&
            game.leaving <= day_from_now(60);
+}
+
+bool leaves_game_pass(const Game& game) {
+    return game.in_subscription && !game.owned && leaving_soon(game);
 }
 
 std::string filter_label(const std::string& tag) {

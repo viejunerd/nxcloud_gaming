@@ -545,9 +545,9 @@ const Skin::Hit* Skin::hit(int x, int y) const {
 
 // ---- drawing the library ------------------------------------------------------
 
-void Skin::notice(std::string text) {
+void Skin::notice(std::string text, float seconds) {
     notice_ = std::move(text);
-    notice_left_ = notice_.empty() ? 0 : 2.2f;
+    notice_left_ = notice_.empty() ? 0 : seconds;
 }
 
 void Skin::draw_notice(gfx::Gfx& gfx, float dt) {

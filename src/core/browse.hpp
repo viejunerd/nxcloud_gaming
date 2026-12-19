@@ -69,6 +69,9 @@ std::vector<int> browse_games(const std::vector<Game>& games,
 // The game has an announced exit from the subscription in the next weeks.
 bool leaving_soon(const Game& game);
 
+// ... and that is what will take it from this account.
+bool leaves_game_pass(const Game& game);
+
 // "g:Shooter" -> "Shooter", "l:es-ES" -> "Spanish (Spain)".
 std::string filter_label(const std::string& tag);
 

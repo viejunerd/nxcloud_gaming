@@ -18,7 +18,9 @@
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <deque>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <random>
 #include <string>
@@ -89,7 +91,8 @@ std::string user_path(const char* leaf) {
 const char* const kAccountFiles[] = {"tokens.json", "games.json",
                                      "consoles.json", "favorites.json",
                                      "history.json", "browse.json",
-                                     "playtime.json"};
+                                     "playtime.json", "filters.json",
+                                     "news.json", "game-settings.json"};
 
 void make_account_dir(const std::string& id) {
     mkdir((data_dir() + "/users").c_str(), 0755);
@@ -359,6 +362,28 @@ private:
     std::vector<int16_t> click_;
 };
 
+// A combination of filters the user gave a name to.
+struct SavedFilters {
+    std::string name;
+    BrowseState state;
+};
+
+// What changed in the library: told once, and marked on the covers.
+struct News {
+    // Games that were not there before, by product id, and when they came.
+    std::map<std::string, std::int64_t> fresh;
+    // Favorites whose way out of Game Pass was already told, with the date.
+    std::map<std::string, std::string> leaving_told;
+};
+
+// What a trip to Xbox for the library brings back.
+struct LibraryData {
+    std::vector<Game> games;
+    std::vector<HomeConsole> consoles;
+    std::int64_t fetched = 0;  // when, Unix time
+    bool cached = false;       // read from the card instead
+};
+
 // The game page, or what is open over it.
 enum class PageView { Page, Shot, Text };
 
@@ -397,6 +422,7 @@ struct App {
     int cursor = 0;
     LibraryTab tab = LibraryTab::All;
     BrowseState browse;               // Browse tab: sort order + filter picks
+    std::vector<SavedFilters> saved_filters;
     std::vector<FilterGroup> filter_groups;  // Scene::Filters: what it offers
     int filter_row = 0;      // left column: 0 = sort, then filter_groups
     int filter_option = 0;   // right column: row in the highlighted group
@@ -405,11 +431,22 @@ struct App {
     std::vector<std::string> favorites;  // title_ids, marked by the user
     std::vector<std::string> history;    // title_ids, most-recent first
     std::atomic<int> load_state{0};  // 0 running, 1 ok, 2 error
+    LibraryData loaded;              // by the worker, for take_library()
+    std::int64_t library_time = 0;   // how old what is listed is
+    // The same trip made while the library is in use: worker's result too.
+    enum { kIdle, kRunning, kDone, kFailed };
+    std::atomic<int> refresh_state{kIdle};
+    Uint32 refresh_not_before = 0;
+    News news;
+    std::deque<std::string> notices;  // said one after another in the library
     std::string load_error;
     std::string gamertag;
     Game launch_game;
     Settings settings;
     int settings_cursor = 0;
+    json game_settings = json::object();  // see load_game_settings()
+    std::string settings_game;  // whose settings are open; "" = the general ones
+    Settings play_settings;     // the ones the game on screen was started with
     int accounts_cursor = 0;  // Scene::Accounts: row in the account picker
     float spin = 0;             // right stick: the selected case turned by hand
     bool remove_armed = false;  // account picker: first X arms, second removes
@@ -451,40 +488,41 @@ struct App {
 #endif
 };
 
-Settings load_settings() {
-    Settings settings;
-    std::ifstream in(data_path("settings.json"));
-    if (!in) return settings;
-    json data = json::parse(in, nullptr, false);
-    if (data.is_discarded()) return settings;
-    settings.quality = std::clamp(data.value("quality", 2), 0, 2);
-    settings.mapping = std::clamp(data.value("mapping", 0), 0, 1);
+// `settings` with whatever of it `data` has.
+Settings settings_from(const json& data, Settings settings) {
+    if (!data.is_object()) return settings;
+    settings.quality = std::clamp(data.value("quality", settings.quality), 0, 2);
+    settings.mapping = std::clamp(data.value("mapping", settings.mapping), 0, 1);
     // "vibration" was an on/off bool before intensity levels existed; migrate.
     if (data.contains("vibration") && data["vibration"].is_boolean())
         settings.vibration = data["vibration"].get<bool>() ? 2 : 0;
     else
         settings.vibration =
-            std::clamp(data.value("vibration", 2), 0, kVibrationLevels - 1);
-    settings.region = std::clamp(data.value("region", 0), 0, 5);
+            std::clamp(data.value("vibration", settings.vibration), 0, kVibrationLevels - 1);
+    settings.region = std::clamp(data.value("region", settings.region), 0, 5);
     settings.language =
-        std::clamp(data.value("language", 0), 0, kLanguageCount - 1);
-    settings.source = std::clamp(data.value("source", 0), 0, 2);
-    settings.volume = std::clamp(data.value("volume", 1.0f), 0.5f, 4.0f);
-    settings.smooth = data.value("smooth", false);
-    settings.sharpness = std::clamp(data.value("sharpness", 0), 0, 3);
-    settings.debug_hud = std::clamp(data.value("debug_hud", 0), 0, 1);
+        std::clamp(data.value("language", settings.language), 0, kLanguageCount - 1);
+    settings.source = std::clamp(data.value("source", settings.source), 0, 2);
+    settings.volume = std::clamp(data.value("volume", settings.volume), 0.5f, 4.0f);
+    settings.smooth = data.value("smooth", settings.smooth);
+    settings.sharpness = std::clamp(data.value("sharpness", settings.sharpness), 0, 3);
+    settings.debug_hud = std::clamp(data.value("debug_hud", settings.debug_hud), 0, 1);
     settings.deadzone =
-        std::clamp(data.value("deadzone", 0), 0, kDeadzoneLevels - 1);
-    settings.nexus = std::clamp(data.value("nexus", 0), 0, kNexusModes - 1);
-    const std::string ui_language = data.value("ui_language", "auto");
+        std::clamp(data.value("deadzone", settings.deadzone), 0, kDeadzoneLevels - 1);
+    settings.nexus = std::clamp(data.value("nexus", settings.nexus), 0, kNexusModes - 1);
+    const std::string ui_language = data.value("ui_language", "");
     for (int i = 0; i < kUiLanguages; ++i)
         if (ui_language == kUiLanguageCodes[i]) settings.ui_language = i;
     return settings;
 }
 
-void save_settings(const Settings& settings) {
-    std::ofstream out(data_path("settings.json"), std::ios::trunc);
-    out << json{{"quality", settings.quality},
+Settings load_settings() {
+    std::ifstream in(data_path("settings.json"));
+    return settings_from(json::parse(in, nullptr, false), Settings{});
+}
+
+json settings_json(const Settings& settings) {
+    return json{{"quality", settings.quality},
                 {"mapping", settings.mapping},
                 {"vibration", settings.vibration},
                 {"region", settings.region},
@@ -498,8 +536,41 @@ void save_settings(const Settings& settings) {
                 {"nexus", settings.nexus},
                 {"ui_language", settings.ui_language < 0
                                     ? "auto"
-                                    : kUiLanguageCodes[settings.ui_language]}}
-               .dump(2);
+                                    : kUiLanguageCodes[settings.ui_language]}};
+}
+
+void save_settings(const Settings& settings) {
+    std::ofstream out(data_path("settings.json"), std::ios::trunc);
+    out << settings_json(settings).dump(2);
+}
+
+// What each game has of its own: {"HADES": {"quality": 1}}, with the names of
+// settings.json. Everything else it takes from the general settings.
+json load_game_settings() {
+    std::ifstream in(user_path("game-settings.json"));
+    json data = json::parse(in, nullptr, false);
+    json games = json::object();
+    if (data.is_object())
+        for (const auto& item : data.items())
+            if (item.value().is_object()) games[item.key()] = item.value();
+    return games;
+}
+
+Settings settings_for(const App& app, const std::string& title_id) {
+    auto own = app.game_settings.find(title_id);
+    return own == app.game_settings.end() ? app.settings
+                                          : settings_from(*own, app.settings);
+}
+
+// `key` as `set` has it for this game; with no `set`, the general one again.
+void change_game_setting(App& app, const std::string& title_id,
+                         const std::string& key, const Settings* set) {
+    json& own = app.game_settings[title_id];
+    if (set) own[key] = settings_json(*set)[key];
+    else own.erase(key);
+    if (own.empty()) app.game_settings.erase(title_id);
+    std::ofstream out(user_path("game-settings.json"), std::ios::trunc);
+    out << app.game_settings.dump();
 }
 
 void apply_ui_language(const Settings& settings) {
@@ -558,7 +629,7 @@ void apply_region(const Settings& settings) {
 // needs to answer "is this game on xCloud?" without going back to the network.
 constexpr int kGamesCacheVersion = 6;
 
-void save_games_cache(const std::vector<Game>& games) {
+void save_games_cache(const std::vector<Game>& games, std::int64_t fetched) {
     json list = json::array();
     for (const Game& game : games) {
         json entry = {{"titleId", game.title_id},
@@ -589,10 +660,12 @@ void save_games_cache(const std::vector<Game>& games) {
         list.push_back(std::move(entry));
     }
     std::ofstream out(user_path("games.json"), std::ios::trunc);
-    out << json{{"version", kGamesCacheVersion}, {"games", list}}.dump();
+    out << json{{"version", kGamesCacheVersion},
+                {"fetched", fetched},
+                {"games", list}}.dump();
 }
 
-std::vector<Game> load_games_cache() {
+std::vector<Game> load_games_cache(std::int64_t* fetched) {
     std::vector<Game> games;
     std::ifstream in(user_path("games.json"));
     if (!in) return games;
@@ -600,6 +673,7 @@ std::vector<Game> load_games_cache() {
     if (data.is_discarded() || !data.is_object() ||
         data.value("version", 0) < kGamesCacheVersion)
         return games;  // stale or old-format cache -> full refresh
+    *fetched = data.value("fetched", std::int64_t{0});
     for (const json& entry : data.value("games", json::array())) {
         Game game;
         game.title_id = entry.value("titleId", "");
@@ -677,12 +751,9 @@ void save_id_list(const char* leaf, const std::vector<std::string>& ids) {
 
 // Browse tab picks. Only well-formed tags come back in: the filter code
 // relies on the "<letter>:<value>" shape.
-BrowseState load_browse_state() {
+BrowseState browse_state_from(const json& data) {
     BrowseState state;
-    std::ifstream in(user_path("browse.json"));
-    if (!in) return state;
-    json data = json::parse(in, nullptr, false);
-    if (data.is_discarded() || !data.is_object()) return state;
+    if (!data.is_object()) return state;
     state.sort = static_cast<SortOrder>(
         std::clamp(data.value("sort", 0), 0, kSortOrders - 1));
     for (const json& tag : data.value("filters", json::array()))
@@ -692,10 +763,59 @@ BrowseState load_browse_state() {
     return state;
 }
 
+BrowseState load_browse_state() {
+    std::ifstream in(user_path("browse.json"));
+    return browse_state_from(json::parse(in, nullptr, false));
+}
+
 void save_browse_state(const BrowseState& state) {
     std::ofstream out(user_path("browse.json"), std::ios::trunc);
     out << json{{"sort", static_cast<int>(state.sort)},
                 {"filters", state.tags}}.dump();
+}
+
+std::vector<SavedFilters> load_saved_filters() {
+    std::vector<SavedFilters> saved;
+    std::ifstream in(user_path("filters.json"));
+    const json data = json::parse(in, nullptr, false);
+    if (!data.is_array()) return saved;
+    for (const json& entry : data) {
+        if (!entry.is_object()) continue;
+        SavedFilters one{entry.value("name", ""), browse_state_from(entry)};
+        if (!one.name.empty()) saved.push_back(std::move(one));
+    }
+    return saved;
+}
+
+void store_saved_filters(const std::vector<SavedFilters>& saved) {
+    json list = json::array();
+    for (const SavedFilters& one : saved)
+        list.push_back({{"name", one.name},
+                        {"sort", static_cast<int>(one.state.sort)},
+                        {"filters", one.state.tags}});
+    std::ofstream out(user_path("filters.json"), std::ios::trunc);
+    out << list.dump();
+}
+
+News load_news() {
+    News news;
+    std::ifstream in(user_path("news.json"));
+    const json data = json::parse(in, nullptr, false);
+    if (!data.is_object()) return news;
+    const json fresh = data.value("fresh", json::object());
+    for (const auto& item : fresh.items())
+        if (item.value().is_number_integer())
+            news.fresh[item.key()] = item.value().get<std::int64_t>();
+    const json told = data.value("leaving", json::object());
+    for (const auto& item : told.items())
+        if (item.value().is_string())
+            news.leaving_told[item.key()] = item.value().get<std::string>();
+    return news;
+}
+
+void save_news(const News& news) {
+    std::ofstream out(user_path("news.json"), std::ios::trunc);
+    out << json{{"fresh", news.fresh}, {"leaving", news.leaving_told}}.dump();
 }
 
 bool is_favorite(const App& app, const std::string& id) {
@@ -724,7 +844,11 @@ void push_history(App& app, const std::string& id) {
 
 // ---- background work ------------------------------------------------------
 
+void join_worker(App& app);
+void cancel_refresh(App& app);
+
 void start_signin(App& app) {
+    cancel_refresh(app);
     app.signin_state = 0;
     app.worker = std::thread([&app] {
         try {
@@ -758,7 +882,93 @@ void start_signin(App& app) {
     });
 }
 
+// The whole trip: what this account can play, with names, covers and all the
+// Browse tab needs, left on the card too. Runs on the worker thread.
+LibraryData fetch_library(App& app,
+                          const std::function<void(const std::string&)>& say) {
+    LibraryData data;
+    say(tr("Fetching streaming credentials..."));
+    StreamingCredentials credentials =
+        app.auth->fetch_streaming_credentials();
+    say(tr("Loading your library..."));
+    Http http;
+    http.set_abort_flag(&app.abort_http);
+    // Linked consoles for xHome remote play. Non-fatal: no consoles
+    // (or an error here) just leaves the source picker hidden. The
+    // outcome lands in consoles-log.txt so "option not showing" is
+    // diagnosable from the SD card.
+    std::string console_log;
+    try {
+        data.consoles = fetch_home_consoles(http, credentials.home);
+        save_consoles_cache(data.consoles);
+        console_log = "found " + std::to_string(data.consoles.size()) +
+                      " console(s)";
+        for (const HomeConsole& c : data.consoles)
+            console_log += "\n  " + c.name + " [" + c.console_type +
+                           "] power=" + c.power_state;
+    } catch (const std::exception& error) {
+        data.consoles.clear();
+        console_log = std::string("console list failed: ") +
+                      error.what();
+    }
+    if (FILE* f = std::fopen(data_path("consoles-log.txt").c_str(),
+                             "w")) {
+        std::fprintf(f, "%s\n", console_log.c_str());
+        std::fclose(f);
+    }
+    // The backend hands over its whole catalog (~2400 titles), not
+    // just what this account can play. Keep all of it: the library
+    // grid still lists only the playable ones, but search can then
+    // say what a title would need instead of "nothing found".
+    std::vector<Game> games = fetch_catalog(http, credentials.cloud);
+    // The ad-supported offering is a separate catalog with its own
+    // entitlements; without it an account with no Game Pass plan has
+    // no way to know what it can stream for free. Non-fatal: the
+    // offering is missing for plenty of accounts and regions.
+    if (credentials.cloud_f2p) {
+        try {
+            merge_ad_supported(
+                games, fetch_catalog(http, *credentials.cloud_f2p));
+        } catch (const std::exception&) {
+            // Leave the cloud catalog as it is.
+        }
+    }
+    std::vector<Game*> playable;
+    for (Game& game : games)
+        if (game.playable()) playable.push_back(&game);
+    say(trf("Resolving names and covers ({} of {} titles)...",
+            std::to_string(playable.size()),
+            std::to_string(games.size())));
+    // Only the playable ones: the full catalog would be ~130 MB of
+    // store metadata. The rest resolve lazily as search surfaces them.
+    // fetch_details() brings names and covers along with the Browse
+    // metadata; fetch_names() only picks up what it did not resolve.
+    fetch_details(http, playable);
+    fetch_names(http, playable);
+    // Playable first, alphabetically -- that block is the library
+    // grid. Catalog-only titles follow, ordered by id, and are only
+    // ever reached through search.
+    std::sort(games.begin(), games.end(),
+              [](const Game& a, const Game& b) {
+                  if (a.playable() != b.playable())
+                      return a.playable();
+                  if (!a.playable()) return a.title_id < b.title_id;
+                  const std::string& left =
+                      a.name.empty() ? a.title_id : a.name;
+                  const std::string& right =
+                      b.name.empty() ? b.title_id : b.name;
+                  return left < right;
+              });
+    data.fetched = std::time(nullptr);
+    // Cut short: what there is may lack names, and must not be kept.
+    if (app.abort_http) throw std::runtime_error("cancelled");
+    save_games_cache(games, data.fetched);
+    data.games = std::move(games);
+    return data;
+}
+
 void start_library_load(App& app, bool force_refresh) {
+    cancel_refresh(app);
     app.load_state = 0;
     app.status = tr("Connecting to Xbox...");
     // Pending lookups belong to the library we are about to replace.
@@ -766,93 +976,52 @@ void start_library_load(App& app, bool force_refresh) {
     app.worker = std::thread([&app, force_refresh] {
         try {
             if (!force_refresh) {
-                std::vector<Game> cached = load_games_cache();
-                if (!cached.empty()) {
-                    app.games = std::move(cached);
-                    app.consoles = load_consoles_cache();
+                LibraryData cached;
+                cached.games = load_games_cache(&cached.fetched);
+                if (!cached.games.empty()) {
+                    cached.consoles = load_consoles_cache();
+                    cached.cached = true;
+                    app.loaded = std::move(cached);
                     app.load_state = 1;
                     return;
                 }
             }
-            app.status = tr("Fetching streaming credentials...");
-            StreamingCredentials credentials =
-                app.auth->fetch_streaming_credentials();
-            app.status = tr("Loading your library...");
-            Http http;
-            // Linked consoles for xHome remote play. Non-fatal: no consoles
-            // (or an error here) just leaves the source picker hidden. The
-            // outcome lands in consoles-log.txt so "option not showing" is
-            // diagnosable from the SD card.
-            std::string console_log;
-            try {
-                app.consoles = fetch_home_consoles(http, credentials.home);
-                save_consoles_cache(app.consoles);
-                console_log = "found " + std::to_string(app.consoles.size()) +
-                              " console(s)";
-                for (const HomeConsole& c : app.consoles)
-                    console_log += "\n  " + c.name + " [" + c.console_type +
-                                   "] power=" + c.power_state;
-            } catch (const std::exception& error) {
-                app.consoles.clear();
-                console_log = std::string("console list failed: ") +
-                              error.what();
-            }
-            if (FILE* f = std::fopen(data_path("consoles-log.txt").c_str(),
-                                     "w")) {
-                std::fprintf(f, "%s\n", console_log.c_str());
-                std::fclose(f);
-            }
-            // The backend hands over its whole catalog (~2400 titles), not
-            // just what this account can play. Keep all of it: the library
-            // grid still lists only the playable ones, but search can then
-            // say what a title would need instead of "nothing found".
-            std::vector<Game> games = fetch_catalog(http, credentials.cloud);
-            // The ad-supported offering is a separate catalog with its own
-            // entitlements; without it an account with no Game Pass plan has
-            // no way to know what it can stream for free. Non-fatal: the
-            // offering is missing for plenty of accounts and regions.
-            if (credentials.cloud_f2p) {
-                try {
-                    merge_ad_supported(
-                        games, fetch_catalog(http, *credentials.cloud_f2p));
-                } catch (const std::exception&) {
-                    // Leave the cloud catalog as it is.
-                }
-            }
-            std::vector<Game*> playable;
-            for (Game& game : games)
-                if (game.playable()) playable.push_back(&game);
-            app.status = trf("Resolving names and covers ({} of {} titles)...",
-                             std::to_string(playable.size()),
-                             std::to_string(games.size()));
-            // Only the playable ones: the full catalog would be ~130 MB of
-            // store metadata. The rest resolve lazily as search surfaces them.
-            // fetch_details() brings names and covers along with the Browse
-            // metadata; fetch_names() only picks up what it did not resolve.
-            fetch_details(http, playable);
-            fetch_names(http, playable);
-            // Playable first, alphabetically -- that block is the library
-            // grid. Catalog-only titles follow, ordered by id, and are only
-            // ever reached through search.
-            std::sort(games.begin(), games.end(),
-                      [](const Game& a, const Game& b) {
-                          if (a.playable() != b.playable())
-                              return a.playable();
-                          if (!a.playable()) return a.title_id < b.title_id;
-                          const std::string& left =
-                              a.name.empty() ? a.title_id : a.name;
-                          const std::string& right =
-                              b.name.empty() ? b.title_id : b.name;
-                          return left < right;
-                      });
-            save_games_cache(games);
-            app.games = std::move(games);
+            app.loaded = fetch_library(
+                app, [&app](const std::string& text) { app.status = text; });
             app.load_state = 1;
         } catch (const std::exception& error) {
             app.load_error = error.what();
             app.load_state = 2;
         }
     });
+}
+
+// The library is kept on the card, so new games would only show up when asked
+// for with ZR. Once what is listed is this old, it is fetched again while the
+// user goes on with the old one.
+constexpr std::int64_t kRefreshAfter = 6 * 3600;
+
+void start_refresh(App& app) {
+    app.refresh_state = App::kRunning;
+    app.worker = std::thread([&app] {
+        try {
+            app.loaded = fetch_library(app, [](const std::string&) {});
+            app.refresh_state = App::kDone;
+        } catch (const std::exception&) {
+            app.refresh_state = App::kFailed;
+        }
+    });
+}
+
+// Stops it, for whatever else needs the worker or the sign-in. It starts over
+// when the library is back on screen.
+void cancel_refresh(App& app) {
+    if (app.refresh_state == App::kIdle) return;
+    app.abort_http = true;
+    join_worker(app);
+    app.abort_http = false;
+    app.refresh_state = App::kIdle;
+    app.refresh_not_before = SDL_GetTicks() + 5000;
 }
 
 void join_worker(App& app) {
@@ -879,6 +1048,7 @@ int find_game(const App& app, const std::string& id) {
 // previous account's library from memory, and either load the new account's
 // library or ask it to sign in. Box art is shared, so switching is cheap.
 void switch_account(App& app, const std::string& id) {
+    cancel_refresh(app);
     std::string previous = g_active_account;
     if (app.worker.joinable()) {  // a sign-in poll may still be running
         app.signin_state = 4;     // cancel
@@ -897,7 +1067,11 @@ void switch_account(App& app, const std::string& id) {
     app.favorites = load_id_list("favorites.json");
     app.history = load_id_list("history.json");
     app.play_log.load(user_path("playtime.json"));
+    app.saved_filters = load_saved_filters();
+    app.game_settings = load_game_settings();
+    app.news = load_news();
     app.browse = load_browse_state();
+    app.notices.clear();
     app.gamertag.clear();
     app.cursor = app.console_cursor = 0;
     app.tab = LibraryTab::All;
@@ -1000,8 +1174,96 @@ void apply_filter(App& app) {
         if (app.games[i].playable()) ++app.playable_visible;
 }
 
+const std::string& shown_name(const Game& game) {
+    return game.name.empty() ? game.title_id : game.name;
+}
+
+// Puts what the worker brought in place of what is listed, and sees what is
+// new in it. The cursor stays on its game.
+void take_library(App& app) {
+    const std::string at = app.cursor < static_cast<int>(app.visible.size())
+                               ? app.games[app.visible[app.cursor]].product_id
+                               : "";
+    const std::int64_t now = std::time(nullptr);
+    bool changed = false;
+    if (!app.loaded.cached && !app.games.empty()) {
+        std::unordered_set<std::string> before;
+        for (const Game& game : app.games)
+            if (game.playable()) before.insert(game.product_id);
+        std::vector<std::string> names;
+        for (const Game& game : app.loaded.games)
+            if (game.playable() && !game.product_id.empty() &&
+                !before.count(game.product_id)) {
+                app.news.fresh[game.product_id] = now;
+                names.push_back(shown_name(game));
+            }
+        if (!names.empty()) {
+            changed = true;
+            std::string text = names[0];
+            if (names.size() > 1) text += ", " + names[1];
+            if (names.size() > 2) text += "…";
+            app.notices.push_back(trn("new game", "new games",
+                                      static_cast<int>(names.size())) +
+                                  ": " + text);
+        }
+    }
+    for (auto it = app.news.fresh.begin(); it != app.news.fresh.end();) {
+        const bool old = now - it->second > 14 * 86400;
+        changed = changed || old;
+        it = old ? app.news.fresh.erase(it) : std::next(it);
+    }
+
+    app.games = std::move(app.loaded.games);
+    app.consoles = std::move(app.loaded.consoles);
+    app.library_time = app.loaded.fetched;
+    app.loaded = {};
+    app.detail_index = -1;  // it counted on the old list
+    for (Game& game : app.games) {
+        game.fresh = app.news.fresh.count(game.product_id) > 0;
+        if (!leaves_game_pass(game) || !is_favorite(app, game.title_id))
+            continue;
+        std::string& told = app.news.leaving_told[game.product_id];
+        if (told == game.leaving) continue;
+        told = game.leaving;
+        changed = true;
+        app.notices.push_back(trf("{} leaves Game Pass on {}", shown_name(game),
+                                  pretty_date(game.leaving)));
+    }
+    if (changed) save_news(app.news);
+    if (app.consoles.empty() && app.tab == LibraryTab::Consoles)
+        app.tab = LibraryTab::All;
+    app.console_cursor = 0;
+    apply_filter(app);
+    for (size_t row = 0; row < app.visible.size(); ++row)
+        if (!at.empty() && app.games[app.visible[row]].product_id == at) {
+            app.cursor = static_cast<int>(row);
+            break;
+        }
+}
+
+// With the library on screen: keeps it up to date, and says what is new.
+void update_library_news(App& app) {
+    const Uint32 ticks = SDL_GetTicks();
+    if (app.refresh_state == App::kDone || app.refresh_state == App::kFailed) {
+        const bool done = app.refresh_state == App::kDone;
+        join_worker(app);
+        app.refresh_state = App::kIdle;
+        app.refresh_not_before = ticks + 30 * 60 * 1000;
+        if (done) take_library(app);
+    } else if (app.refresh_state == App::kIdle && !app.worker.joinable() &&
+               static_cast<Sint32>(ticks - app.refresh_not_before) >= 0 &&
+               std::time(nullptr) - app.library_time > kRefreshAfter) {
+        start_refresh(app);
+    }
+    if (!app.notices.empty() && !app.skin.noticing()) {
+        app.skin.notice(app.notices.front(), 5);
+        app.notices.pop_front();
+    }
+}
+
 std::string keyboard_input(const std::string& initial,
-                           const char* guide = "Search your library") {
+                           const char* guide = "Search your library",
+                           bool* accepted = nullptr) {
 #ifdef __SWITCH__
     SwkbdConfig keyboard;
     char buffer[256] = {};
@@ -1011,9 +1273,14 @@ std::string keyboard_input(const std::string& initial,
     swkbdConfigSetInitialText(&keyboard, initial.c_str());
     Result rc = swkbdShow(&keyboard, buffer, sizeof(buffer));
     swkbdClose(&keyboard);
+    if (accepted) *accepted = R_SUCCEEDED(rc);
     return R_SUCCEEDED(rc) ? std::string(buffer) : initial;
 #else
     (void)guide;
+    if (accepted) {  // asked for a name: take the suggestion
+        *accepted = true;
+        return initial;
+    }
     if (!initial.empty() && initial[0] == '#') return "#8B5CF6";
     return initial.empty() ? "halo" : "";  // desktop stub for testing
 #endif
@@ -1312,14 +1579,16 @@ void keep_awake(bool on) {
 // set (a game for xCloud; a pseudo-entry named after the console for home).
 void launch_stream(App& app, bool home) {
     app.launching_home = home && !app.consoles.empty();
+    app.play_settings = settings_for(app, app.launch_game.title_id);
+    cancel_refresh(app);
 #ifdef GNX_NATIVE_STREAM
-    QualityTier tier = static_cast<QualityTier>(app.settings.quality);
-    const char* locale = kLanguageCodes[app.settings.language];
-    app.engine->set_audio_gain(app.settings.volume);
-    app.engine->set_pacing(app.settings.smooth ? stream::VideoPacing::Smooth
+    QualityTier tier = static_cast<QualityTier>(app.play_settings.quality);
+    const char* locale = kLanguageCodes[app.play_settings.language];
+    app.engine->set_audio_gain(app.play_settings.volume);
+    app.engine->set_pacing(app.play_settings.smooth ? stream::VideoPacing::Smooth
                                                : stream::VideoPacing::Steady);
-    app.engine->set_sharpness(app.settings.sharpness);
-    app.engine->set_debug_hud(app.settings.debug_hud != 0);
+    app.engine->set_sharpness(app.play_settings.sharpness);
+    app.engine->set_debug_hud(app.play_settings.debug_hud != 0);
     if (app.launching_home)
         app.engine->start_home(selected_console(app).server_id, tier, locale);
     else
@@ -1443,6 +1712,26 @@ void draw_card(App& app, const Game& game, const SDL_Rect& card,
                               plate.x + plate.w / 2, plate.y + 8,
                               gfx::FontSize::Small,
                               continued ? gfx::kOnAccent : gfx::kText);
+    }
+
+    if (continued || !played.empty()) {
+    } else if (leaves_game_pass(game)) {
+        SDL_Rect plate = {dst.x, dst.y + dst.h - 44, dst.w, 44};
+        app.gfx.fill(plate, gfx::kBar);
+        std::string date = pretty_date(game.leaving);
+        date.resize(std::max<size_t>(date.size(), 5) - 5);  // not the year
+        app.gfx.text_centered(
+            fit_text(app, tr("Leaves ") + date, gfx::FontSize::Small,
+                     plate.w - 8),
+            plate.x + plate.w / 2, plate.y + 8, gfx::FontSize::Small,
+            gfx::kWarn);
+    }
+    if (game.fresh) {
+        const int w = app.gfx.text_width(tr("New"), gfx::FontSize::Small) + 24;
+        SDL_Rect tag = {dst.x + dst.w - w - 8, dst.y + 8, w, 44};
+        app.gfx.fill(tag, gfx::kAccent);
+        app.gfx.text_centered(tr("New"), tag.x + w / 2, tag.y + 6,
+                              gfx::FontSize::Small, gfx::kOnAccent);
     }
 
     if (is_favorite(app, game.title_id)) {
@@ -1608,7 +1897,9 @@ std::string game_fact(App& app, const Game& game, const std::string& field) {
         return std::string("xCloud ") + tr(kQualityLabels[app.settings.quality]);
     if (field == "played") return played_line(app, game);
     if (field == "line") {
-        std::string line = is_continued(app, game) ? tr("Continue") : "";
+        std::string line = is_continued(app, game) ? tr("Continue")
+                           : game.fresh            ? tr("New")
+                                                   : "";
         const std::string played = played_line(app, game);
         if (!played.empty()) line += (line.empty() ? "" : "  ·  ") + played;
         for (const char* part : {"publisher", "kind", "slot", "error"}) {
@@ -1911,13 +2202,35 @@ void draw_library(App& app, float dt) {
 // Two columns: the groups on the left (sort order first), the highlighted
 // group's options on the right. Picks apply as they are made.
 constexpr int kFilterY = 160;
-constexpr int kFilterPitch = 66;
-constexpr int kFilterRowH = 60;
-constexpr int kFilterRows = 12;  // rows on screen per column
+constexpr int kFilterPitch = 63;
+constexpr int kFilterRowH = 57;
+constexpr int kFilterRows = 13;  // rows on screen per column
 constexpr int kFilterGroupX = kMargin;
 constexpr int kFilterGroupW = 600;
 constexpr int kFilterOptionX = kFilterGroupX + kFilterGroupW + 40;
 constexpr int kFilterOptionW = gfx::kWidth - kMargin - kFilterOptionX;
+
+// The combinations the user saved are one more group, first in the list: its
+// tags are "*:" and the place in saved_filters.
+constexpr char kSavedPrefix = '*';
+
+bool same_filters(const BrowseState& a, const BrowseState& b) {
+    return a.sort == b.sort && a.tags.size() == b.tags.size() &&
+           std::is_permutation(a.tags.begin(), a.tags.end(), b.tags.begin());
+}
+
+int saved_index(const std::string& tag) { return std::atoi(tag.c_str() + 2); }
+
+bool filter_picked(const App& app, const FilterOption& option) {
+    if (option.tag[0] != kSavedPrefix) return app.browse.selected(option.tag);
+    return same_filters(app.browse,
+                        app.saved_filters[saved_index(option.tag)].state);
+}
+
+bool on_saved_filter(const App& app) {
+    return app.filter_in_options && app.filter_row > 0 &&
+           app.filter_groups[app.filter_row - 1].prefix == kSavedPrefix;
+}
 
 int filter_option_count(const App& app) {
     return app.filter_row == 0
@@ -1942,6 +2255,18 @@ void refresh_filters(App& app) {
     apply_filter(app);
     app.filter_groups =
         build_filter_groups(app.games, app.browse, search_key(app.query));
+    if (!app.saved_filters.empty()) {
+        FilterGroup saved{"Saved", kSavedPrefix, {}};
+        for (size_t i = 0; i < app.saved_filters.size(); ++i)
+            saved.options.push_back(
+                {std::string(1, kSavedPrefix) + ":" + std::to_string(i),
+                 app.saved_filters[i].name,
+                 static_cast<int>(browse_games(app.games,
+                                               app.saved_filters[i].state,
+                                               search_key(app.query))
+                                      .size())});
+        app.filter_groups.insert(app.filter_groups.begin(), std::move(saved));
+    }
     app.filter_row = std::clamp(app.filter_row, 0,
                                 static_cast<int>(app.filter_groups.size()));
     app.filter_option =
@@ -1958,7 +2283,7 @@ void select_filter_row(App& app, int row) {
     } else {
         const auto& options = app.filter_groups[row - 1].options;
         for (int i = static_cast<int>(options.size()) - 1; i >= 0; --i)
-            if (app.browse.selected(options[i].tag)) app.filter_option = i;
+            if (filter_picked(app, options[i])) app.filter_option = i;
     }
     scroll_filter_options(app);
 }
@@ -1976,13 +2301,50 @@ void close_filters(App& app) {
 }
 
 void activate_filter_option(App& app) {
-    if (app.filter_row == 0)
+    if (app.filter_row == 0) {
         app.browse.sort = static_cast<SortOrder>(app.filter_option);
-    else
-        app.browse.toggle(app.filter_groups[app.filter_row - 1]
-                              .options[app.filter_option].tag);
+    } else {
+        const std::string tag = app.filter_groups[app.filter_row - 1]
+                                    .options[app.filter_option].tag;
+        if (tag[0] == kSavedPrefix)
+            app.browse = app.saved_filters[saved_index(tag)].state;
+        else
+            app.browse.toggle(tag);
+    }
     app.cursor = 0;
     refresh_filters(app);
+}
+
+// Asks for a name and keeps what is picked under it; a name already used is
+// saved over.
+void save_filters(App& app) {
+    std::string name;  // suggested: what it picks, or else how it sorts
+    for (const std::string& tag : app.browse.tags)
+        if (name.size() < 40)
+            name += (name.empty() ? "" : ", ") + filter_label(tag);
+    if (name.empty()) name = tr(kSortLabels[static_cast<int>(app.browse.sort)]);
+    bool accepted = false;
+    name = keyboard_input(name, "A name for these filters", &accepted);
+    if (!accepted || name.find_first_not_of(' ') == std::string::npos) return;
+    auto same = std::find_if(
+        app.saved_filters.begin(), app.saved_filters.end(),
+        [&name](const SavedFilters& saved) { return saved.name == name; });
+    if (same != app.saved_filters.end())
+        same->state = app.browse;
+    else
+        app.saved_filters.push_back({name, app.browse});
+    store_saved_filters(app.saved_filters);
+    refresh_filters(app);
+    select_filter_row(app, 1);
+    app.filter_in_options = true;
+}
+
+void forget_filters(App& app) {
+    app.saved_filters.erase(app.saved_filters.begin() + app.filter_option);
+    store_saved_filters(app.saved_filters);
+    if (app.saved_filters.empty()) app.filter_in_options = false;
+    refresh_filters(app);
+    if (app.saved_filters.empty()) select_filter_row(app, 0);
 }
 
 void draw_filters(App& app) {
@@ -2017,9 +2379,10 @@ void draw_filters(App& app) {
         } else {
             const FilterGroup& group = app.filter_groups[i - 1];
             title = tr(group.title);
-            int picks = app.browse.selected_in(group.prefix);
+            const bool saved = group.prefix == kSavedPrefix;
+            int picks = saved ? 1 : app.browse.selected_in(group.prefix);
             for (const FilterOption& option : group.options)
-                if (picks == 1 && app.browse.selected(option.tag))
+                if (picks == 1 && filter_picked(app, option))
                     value = option.label;
             if (picks > 1) value = trf("{} selected", std::to_string(picks));
         }
@@ -2052,8 +2415,8 @@ void draw_filters(App& app) {
         } else {
             const FilterOption& option =
                 app.filter_groups[app.filter_row - 1].options[i];
-            picked = app.browse.selected(option.tag);
-            label = option.label;
+            picked = filter_picked(app, option);
+            label = fit_text(app, option.label, gfx::FontSize::Note, 760);
             matches = std::to_string(option.count);
             dead = option.count == 0 && !picked;
         }
@@ -2090,7 +2453,8 @@ void draw_filters(App& app) {
 
     draw_hints(app, {{"A", app.filter_in_options ? "Select" : "Open", true},
                      {"LS", "Random"},
-                     {"X", "Clear filters"},
+                     {"Y", "Save"},
+                     {"X", on_saved_filter(app) ? "Delete" : "Clear filters"},
                      {"B", app.filter_in_options ? "Back" : "Show games"},
                      {"-", "Show games"}});
 }
@@ -2173,9 +2537,13 @@ void open_page(App& app, int game_index, bool random) {
     app.page_lines_of = nullptr;
     app.page_hits.clear();
     app.page_state = StorePages::State::None;
-    if (const Game* game = page_game(app))
-        app.store_pages->open(game->product_id,
-                              kUiLanguageLocales[ui_language()]);
+    Game& game = app.games[game_index];
+    app.store_pages->open(game.product_id, kUiLanguageLocales[ui_language()]);
+    if (game.fresh) {  // seen: no longer new
+        game.fresh = false;
+        app.news.fresh.erase(game.product_id);
+        save_news(app.news);
+    }
     app.scene = Scene::Detail;
 }
 
@@ -2331,7 +2699,8 @@ void draw_detail(App& app) {
     for (const auto& [label, color] : availability_chips(game))
         meta_chip(label, color);
     if (game.playable())
-        meta_chip(tr(kQualityLabels[app.settings.quality]), gfx::kTextDim);
+        meta_chip(tr(kQualityLabels[settings_for(app, game.title_id).quality]),
+                  gfx::kTextDim);
     if (fav) meta_chip(tr("★ Favorite"), gfx::kWarn);
 
     // Store facts, when the library refresh brought them: the same values the
@@ -2457,7 +2826,8 @@ void draw_detail(App& app) {
     }
     if (focused.w) draw_focus_frames(app, focused);
 
-    std::vector<Hint> hints = {{"A", "Select", true}};
+    std::vector<Hint> hints = {{"A", "Select", true},
+                               {"-", "Game settings"}};
     if (have > 0) hints.push_back({"Y", "Description"});
     if (app.page_random) hints.push_back({"LS", "Another game"});
     hints.push_back({"B", "Back"});
@@ -2597,8 +2967,30 @@ struct SettingRow {
     bool opens = false;  // an A-row: no ‹ › carets
 };
 
+// What a setting is called in settings.json, for the ones a game can have of
+// its own; "" for the rest.
+const char* game_setting_key(SettingId id) {
+    switch (id) {
+        case SettingId::Quality: return "quality";
+        case SettingId::Mapping: return "mapping";
+        case SettingId::Vibration: return "vibration";
+        case SettingId::Language: return "language";
+        case SettingId::Volume: return "volume";
+        case SettingId::Pacing: return "smooth";
+        case SettingId::Sharpness: return "sharpness";
+        case SettingId::Deadzone: return "deadzone";
+        case SettingId::Nexus: return "nexus";
+        default: return "";
+    }
+}
+
+bool has_own_setting(const App& app, SettingId id) {
+    auto own = app.game_settings.find(app.settings_game);
+    return own != app.game_settings.end() && own->contains(game_setting_key(id));
+}
+
 std::vector<SettingRow> setting_rows(const App& app) {
-    const Settings& set = app.settings;
+    const Settings set = settings_for(app, app.settings_game);
     std::vector<SettingRow> rows = {
         {SettingId::Style, "Style", app.skin.name(),
          "How the library looks: shelves, carousels, grids, lists. A opens the",
@@ -2644,6 +3036,17 @@ std::vector<SettingRow> setting_rows(const App& app) {
          "Which combo presses the Xbox guide button. L3 + R3",
          "conflicts with games that use both stick clicks."},
     };
+    if (!app.settings_game.empty()) {
+        rows.erase(std::remove_if(rows.begin(), rows.end(),
+                                  [](const SettingRow& row) {
+                                      return !*game_setting_key(row.id);
+                                  }),
+                   rows.end());
+        for (SettingRow& row : rows)
+            if (!has_own_setting(app, row.id))
+                row.value = trf("{} (general)", row.value);
+        return rows;
+    }
     if (!app.consoles.empty())  // only with a linked console
         rows.push_back({SettingId::Source, "Preferred source",
                         set.source == 2   ? console_label(app)
@@ -2673,7 +3076,14 @@ std::vector<SettingRow> setting_rows(const App& app) {
 }
 
 void draw_settings(App& app) {
-    app.gfx.text(tr("Settings"), kMargin, 48, gfx::FontSize::Title, gfx::kText);
+    const int owner = find_game(app, app.settings_game);
+    app.gfx.text(owner < 0 ? std::string(tr("Settings"))
+                           : fit_text(app,
+                                      trf("Only for {}",
+                                          shown_name(app.games[owner])),
+                                      gfx::FontSize::Title,
+                                      gfx::kWidth - 2 * kMargin),
+                 kMargin, 48, gfx::FontSize::Title, gfx::kText);
 
     std::vector<SettingRow> rows = setting_rows(app);
     app.settings_cursor = std::clamp(app.settings_cursor, 0,
@@ -2765,6 +3175,8 @@ void draw_settings(App& app) {
         hints[0] = {"A", "Open", true};
     else if (current.id == SettingId::Style)
         hints.insert(hints.begin(), {"A", "All styles", true});
+    if (has_own_setting(app, current.id))
+        hints.insert(hints.begin() + 1, {"X", "As in general"});
     draw_hints(app, hints);
 }
 
@@ -2866,7 +3278,7 @@ xcloud::GamepadFrame read_gamepad(SDL_Joystick* joystick, int mapping,
 void apply_rumble(App& app) {
 #ifdef __SWITCH__
     Uint32 now = SDL_GetTicks();
-    float gain = kVibrationGain[std::clamp(app.settings.vibration, 0,
+    float gain = kVibrationGain[std::clamp(app.play_settings.vibration, 0,
                                            kVibrationLevels - 1)];
     stream::Engine::RumbleCommand cmd;
     if (app.engine->take_rumble(cmd)) {
@@ -3056,9 +3468,9 @@ void draw_stream(App& app, SDL_Joystick* joystick) {
         }
         app.gfx.draw_texture(frame, destination);
         app.engine->send_gamepad(
-            read_gamepad(joystick, app.settings.mapping,
-                        kDeadzoneValues[app.settings.deadzone],
-                        app.settings.nexus));
+            read_gamepad(joystick, app.play_settings.mapping,
+                        kDeadzoneValues[app.play_settings.deadzone],
+                        app.play_settings.nexus));
         apply_rumble(app);
 
         if (SDL_GetTicks() < app.stream_hint_until) {
@@ -3123,7 +3535,7 @@ void draw_stream(App& app, SDL_Joystick* joystick) {
                    ? std::string(tr("Your Xbox"))
                    : app.consoles[0].name)
             : std::string("xCloud · ") +
-                  tr(kQualityLabels[app.settings.quality]);
+                  tr(kQualityLabels[app.play_settings.quality]);
     int qw = app.gfx.text_width(quality, gfx::FontSize::Small) + 40;
     app.gfx.fill({gfx::kWidth - kMargin - qw, 48, qw, 44},
                  {gfx::kSurface.r, gfx::kSurface.g, gfx::kSurface.b, 217});
@@ -3508,6 +3920,13 @@ void update_detail(App& app, Input input, SDL_Joystick* joystick) {
         app.page_view = PageView::Text;
         return;
     }
+    if (input.minus) {
+        app.settings_game = game->title_id;
+        app.settings_cursor = 0;
+        app.settings_return = Scene::Detail;
+        app.scene = Scene::Settings;
+        return;
+    }
     if (input.x) {  // as in the library
         toggle_favorite(app, game->title_id);
         apply_filter(app);
@@ -3532,6 +3951,8 @@ void update_filters(App& app, Input input, SDL_Joystick* joystick) {
         close_filters(app);
         return open_random_page(app);
     }
+    if (input.y) return save_filters(app);
+    if (input.x && on_saved_filter(app)) return forget_filters(app);
     if (input.x) {
         app.browse.tags.clear();
         app.cursor = 0;
@@ -3737,6 +4158,9 @@ int main(int argc, char** argv) {
     app.favorites = load_id_list("favorites.json");
     app.history = load_id_list("history.json");
     app.play_log.load(user_path("playtime.json"));
+    app.saved_filters = load_saved_filters();
+    app.game_settings = load_game_settings();
+    app.news = load_news();
     app.browse = load_browse_state();
     {
         // Surface the previous run's last exit breadcrumb in Settings, so the
@@ -3857,6 +4281,7 @@ int main(int argc, char** argv) {
             case Scene::LoadingLibrary:
                 if (app.load_state == 1) {
                     join_worker(app);
+                    take_library(app);
                     // Preferred source = your Xbox: land on the Consoles tab
                     // (games stay one L-press away).
                     if (app.settings.source == 2 && !app.consoles.empty())
@@ -3876,6 +4301,7 @@ int main(int argc, char** argv) {
                 break;
 
             case Scene::Library: {
+                update_library_news(app);
                 int tabs = app.consoles.empty() ? kTabCount - 1 : kTabCount;
                 bool console_tab = app.tab == LibraryTab::Consoles;
                 const bool classic = app.skin.classic();
@@ -4111,6 +4537,7 @@ int main(int argc, char** argv) {
                         app.signout_armed = true;
                     } else {
                         app.signout_armed = false;
+                        cancel_refresh(app);
                         app.auth->logout();  // drops this account's tokens
                         for (const char* leaf : kAccountFiles)
                             std::remove(user_path(leaf).c_str());
@@ -4134,7 +4561,7 @@ int main(int argc, char** argv) {
                 }
                 int direction = (input.right ? 1 : 0) - (input.left ? 1 : 0);
                 if (direction != 0) {
-                    Settings& set = app.settings;
+                    Settings set = settings_for(app, app.settings_game);
                     auto turn = [direction](int& value, int count) {
                         value = (value + direction + count) % count;
                     };
@@ -4156,6 +4583,7 @@ int main(int argc, char** argv) {
                             turn(set.vibration, kVibrationLevels);
                             break;
                         case SettingId::Region:
+                            cancel_refresh(app);  // it is on its requests
                             turn(set.region, 6);
                             apply_region(set);  // takes effect next request
                             break;
@@ -4178,10 +4606,21 @@ int main(int argc, char** argv) {
                         case SettingId::Accounts:
                         case SettingId::SignOut: break;  // A-rows, above
                     }
-                    save_settings(set);
+                    if (app.settings_game.empty()) {
+                        app.settings = set;
+                        save_settings(set);
+                    } else {
+                        change_game_setting(app, app.settings_game,
+                                            game_setting_key(row), &set);
+                    }
                 }
+                if (input.x && has_own_setting(app, row))
+                    change_game_setting(app, app.settings_game,
+                                        game_setting_key(row), nullptr);
                 if (input.b || input.zl) {
                     app.signout_armed = false;
+                    if (!app.settings_game.empty()) app.settings_cursor = 0;
+                    app.settings_game.clear();
                     app.scene = app.settings_return;
                 }
                 break;
@@ -4388,9 +4827,9 @@ int main(int argc, char** argv) {
             Uint32 now = SDL_GetTicks();
             if (now - app.last_input_ms >= 8) {
                 app.engine->send_gamepad(
-                    read_gamepad(joystick, app.settings.mapping,
-                        kDeadzoneValues[app.settings.deadzone],
-                        app.settings.nexus));
+                    read_gamepad(joystick, app.play_settings.mapping,
+                        kDeadzoneValues[app.play_settings.deadzone],
+                        app.play_settings.nexus));
                 apply_rumble(app);
                 app.last_input_ms = now;
             }

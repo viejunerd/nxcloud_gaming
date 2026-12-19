@@ -747,6 +747,21 @@ inline constexpr std::pair<const char*, const char*> kSpanish[] = {
     {"today", "hoy"},
     {"yesterday", "ayer"},
     {"{} days ago", "hace {} días"},
+
+    // Saved filters, news and the settings of each game
+    {"Saved", "Guardados"},
+    {"Save", "Guardar"},
+    {"Delete", "Borrar"},
+    {"A name for these filters", "Un nombre para estos filtros"},
+    {"New", "Nuevo"},
+    {"new game", "juego nuevo"},
+    {"new games", "juegos nuevos"},
+    {"New since you last looked", "Nuevos desde la última vez"},
+    {"{} leaves Game Pass on {}", "{} sale de Game Pass el {}"},
+    {"Game settings", "Ajustes del juego"},
+    {"Only for {}", "Solo para {}"},
+    {"{} (general)", "{} (general)"},
+    {"As in general", "Como en general"},
 };
 
 }  // namespace gnx

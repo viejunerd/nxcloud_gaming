@@ -37,6 +37,8 @@ struct Game {
     std::string tile_url;  // square icon and wide picture, as the store has
     std::string hero_url;  // them (add ?w= to ask for a size); may be empty
 
+    bool fresh = false;  // joined the library lately and not opened yet
+
     // What the library grid lists.
     bool playable() const { return owned || in_subscription || ad_playable; }
 
