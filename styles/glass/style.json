@@ -1,0 +1,318 @@
+{
+  "folders": true,
+  "name": "Glass",
+  "author": "nx2-flow",
+  "description": "Five by three tiles in frames of real glass over soft colour, a white glass bar at the top and a dock of round buttons: in the manner of a well-known console's menu of 2012.",
+  "endless": false,
+  "arrange": {
+    "columns": 5,
+    "rows": 3
+  },
+  "theme": "light",
+  "palette": {
+    "background": "#F8FAFC",
+    "background2": "#E4E9F0",
+    "accent": "#1FB2EE",
+    "text": "#353D46",
+    "textDim": "#76808B",
+    "panel": "#FFFFFF",
+    "rose": "#FFC2DD",
+    "lilac": "#C8B9FF",
+    "mint": "#A4EED6"
+  },
+  "colors": {
+    "background": "$background",
+    "surface": "$panel",
+    "surfaceHi": "#FFFFFF",
+    "accent": "$accent",
+    "focus": "$accent",
+    "text": "$text",
+    "textDim": "$textDim",
+    "badge": "$textDim/40",
+    "line": "$textDim/50",
+    "hintBar": "$background2"
+  },
+  "glass": {
+    "blur": 24,
+    "tint": "#FFFFFF40",
+    "edge": "#FFFFFFE0",
+    "edgeWidth": 1.5,
+    "shine": 0.45,
+    "saturation": 1.4,
+    "plates": false,
+    "panels": false,
+    "buttons": false
+  },
+  "background": [
+    {
+      "type": "gradient",
+      "top": "$background",
+      "bottom": "$background2",
+      "from": 0,
+      "to": 1
+    },
+    {
+      "type": "glow",
+      "color": "$accent",
+      "x": 0.14,
+      "y": 0.3,
+      "radius": 526,
+      "alpha": 0.24
+    },
+    {
+      "type": "glow",
+      "color": "$rose",
+      "x": 0.86,
+      "y": 0.24,
+      "radius": 481,
+      "alpha": 0.34
+    },
+    {
+      "type": "glow",
+      "color": "$lilac",
+      "x": 0.66,
+      "y": 0.84,
+      "radius": 582,
+      "alpha": 0.31
+    },
+    {
+      "type": "glow",
+      "color": "$mint",
+      "x": 0.24,
+      "y": 0.88,
+      "radius": 448,
+      "alpha": 0.31
+    },
+    {
+      "type": "waves",
+      "color": "#FFFFFF",
+      "count": 3,
+      "y": 0.56,
+      "amplitude": 46,
+      "wavelength": 960,
+      "speed": 0.35,
+      "thickness": 130,
+      "alpha": 0.6
+    }
+  ],
+  "panels": [
+    {
+      "type": "box",
+      "x": 0,
+      "y": 0,
+      "w": 1280,
+      "h": 64,
+      "radius": 0,
+      "top": "$panel/D0",
+      "bottom": "$panel/B8",
+      "glass": true,
+      "shadow": true
+    },
+    {
+      "type": "box",
+      "x": 222,
+      "y": 622,
+      "w": 836,
+      "h": 84,
+      "radius": 42,
+      "top": "$panel/78",
+      "bottom": "$panel/50",
+      "glass": true,
+      "shadow": true
+    }
+  ],
+  "cover": {
+    "reflection": false,
+    "float": false,
+    "case": false,
+    "outline": "$accent"
+  },
+  "text": {
+    "header": false,
+    "host": false,
+    "counter": false,
+    "battery": {
+      "show": true,
+      "x": 1176,
+      "y": 41,
+      "size": 16
+    },
+    "title": {
+      "show": true,
+      "y": 41,
+      "size": 24,
+      "color": "$text"
+    },
+    "subtitle": false,
+    "folder": {
+      "x": 84,
+      "y": 10,
+      "size": 22
+    },
+    "texts": [
+      {
+        "text": "{time}",
+        "x": 1156,
+        "y": 41,
+        "size": 21,
+        "color": "$textDim",
+        "align": "right"
+      }
+    ]
+  },
+  "buttons": {
+    "pills": false,
+    "corners": false,
+    "items": [
+      {
+        "action": "views",
+        "x": 40,
+        "y": 32,
+        "size": 44,
+        "background": "$panel",
+        "color": "$textDim",
+        "icon": "user",
+        "ring": "$textDim/40",
+        "ringWidth": 2,
+        "shadow": true
+      },
+      {
+        "action": "options",
+        "x": 290,
+        "y": 664,
+        "size": 60,
+        "background": "$panel",
+        "color": "$textDim",
+        "icon": "info",
+        "ring": "$textDim/30",
+        "ringWidth": 2,
+        "shadow": true
+      },
+      {
+        "action": "start_settings",
+        "x": 390,
+        "y": 664,
+        "size": 60,
+        "background": "$panel",
+        "color": "$textDim",
+        "icon": "check",
+        "ring": "$textDim/30",
+        "ringWidth": 2,
+        "shadow": true
+      },
+      {
+        "action": "views",
+        "x": 490,
+        "y": 664,
+        "size": 60,
+        "background": "$panel",
+        "color": "$textDim",
+        "icon": "search",
+        "ring": "$textDim/30",
+        "ringWidth": 2,
+        "shadow": true
+      },
+      {
+        "action": "shelf",
+        "x": 590,
+        "y": 664,
+        "size": 60,
+        "background": "$panel",
+        "color": "$textDim",
+        "icon": "shelf",
+        "ring": "$textDim/30",
+        "ringWidth": 2,
+        "shadow": true
+      },
+      {
+        "action": "transfer",
+        "x": 690,
+        "y": 664,
+        "size": 60,
+        "background": "$panel",
+        "color": "$textDim",
+        "icon": "link",
+        "ring": "$textDim/30",
+        "ringWidth": 2,
+        "shadow": true
+      },
+      {
+        "action": "dump",
+        "x": 790,
+        "y": 664,
+        "size": 60,
+        "background": "$panel",
+        "color": "$textDim",
+        "icon": "refresh",
+        "ring": "$textDim/30",
+        "ringWidth": 2,
+        "shadow": true
+      },
+      {
+        "action": "settings",
+        "x": 890,
+        "y": 664,
+        "size": 60,
+        "background": "$panel",
+        "color": "$textDim",
+        "icon": "gear",
+        "ring": "$textDim/30",
+        "ringWidth": 2,
+        "shadow": true
+      },
+      {
+        "action": "exit",
+        "x": 990,
+        "y": 664,
+        "size": 60,
+        "background": "$panel",
+        "color": "$textDim",
+        "icon": "power",
+        "ring": "$textDim/30",
+        "ringWidth": 2,
+        "shadow": true
+      },
+      {
+        "action": "page_prev",
+        "x": 92,
+        "y": 330,
+        "size": 48,
+        "background": "#FFFFFF00",
+        "color": "$textDim",
+        "icon": "left",
+        "shadow": false
+      },
+      {
+        "action": "page_next",
+        "x": 1188,
+        "y": 330,
+        "size": 48,
+        "background": "#FFFFFF00",
+        "color": "$textDim",
+        "icon": "right",
+        "shadow": false
+      }
+    ]
+  },
+  "cursor": {
+    "shape": "hand",
+    "size": 64,
+    "player": true,
+    "playerText": "P1",
+    "playerColor": "$accent"
+  },
+  "launch": {
+    "screen": "banner",
+    "intro": "fade",
+    "seconds": 1.0,
+    "frameTop": "$background",
+    "frameBottom": "$background2",
+    "border": "$textDim/50",
+    "bar": "$background2",
+    "button": "$panel",
+    "buttonText": "$text",
+    "ring": "$accent",
+    "text": "$text",
+    "textDim": "$textDim"
+  }
+}

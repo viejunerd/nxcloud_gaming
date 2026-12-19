@@ -1,0 +1,189 @@
+{
+  "name": "Tiles",
+  "author": "nx2-flow",
+  "description": "A row of square tiles over the selected game's picture, deep blue.",
+  "endless": false,
+  "navigation": {
+    "type": "line",
+    "select": "start"
+  },
+  "theme": "dark",
+  "palette": {
+    "background": "#081634",
+    "background2": "#153A7A",
+    "accent": "#FFFFFF",
+    "text": "#FFFFFF",
+    "textDim": "#A8BAD8",
+    "panel": "#16294C"
+  },
+  "colors": {
+    "background": "$background",
+    "wall": "$background",
+    "horizon": "$background2",
+    "text": "$text",
+    "textDim": "$textDim",
+    "accent": "$accent",
+    "focus": "$accent",
+    "onAccent": "$background",
+    "surface": "$panel",
+    "surfaceHi": "$panel/D0",
+    "badge": "$text/2C",
+    "line": "$text/30",
+    "hintBar": "$background"
+  },
+  "background": [
+    {
+      "type": "gradient",
+      "top": "$background",
+      "bottom": "$background2",
+      "from": 0,
+      "to": 1
+    },
+    {
+      "type": "selected",
+      "alpha": 0.6,
+      "y": 0.35,
+      "fit": "cover",
+      "images": "/nx2-flow/backgrounds",
+      "fallback": "cover"
+    },
+    {
+      "type": "gradient",
+      "top": "$background/B0",
+      "bottom": "$background/00",
+      "from": 0,
+      "to": 0.2
+    },
+    {
+      "type": "gradient",
+      "top": "$background/30",
+      "bottom": "$background/F2",
+      "from": 0.3,
+      "to": 0.82
+    },
+    {
+      "type": "gradient",
+      "top": "$background/F2",
+      "bottom": "$background2",
+      "from": 0.82,
+      "to": 1
+    },
+    {
+      "type": "waves",
+      "color": "$accent/1E",
+      "count": 3,
+      "y": 0.8,
+      "amplitude": 30,
+      "wavelength": 900,
+      "speed": 0.25,
+      "thickness": 90
+    },
+    {
+      "type": "waves",
+      "color": "$accent/48",
+      "count": 2,
+      "y": 0.8,
+      "amplitude": 36,
+      "wavelength": 1100,
+      "speed": 0.3,
+      "thickness": 5
+    },
+    {
+      "type": "particles",
+      "color": "$accent",
+      "count": 22,
+      "size": [
+        0.8,
+        1.8
+      ],
+      "speed": 5,
+      "alpha": 0.3
+    }
+  ],
+  "cover": {
+    "reflection": false,
+    "float": false,
+    "case": false,
+    "outline": "$accent"
+  },
+  "text": {
+    "header": false,
+    "host": false,
+    "counter": false,
+    "title": false,
+    "subtitle": false,
+    "clock": false,
+    "shadow": "#00000070",
+    "texts": [
+      {
+        "text": "{time}",
+        "x": 1152,
+        "y": 72,
+        "size": 24,
+        "align": "right",
+        "color": "$text"
+      }
+    ]
+  },
+  "buttons": {
+    "pills": [
+      {
+        "action": "play",
+        "label": "Start"
+      },
+      {
+        "action": "flip",
+        "label": "Flip"
+      },
+      {
+        "action": "options",
+        "label": "Options"
+      },
+      {
+        "action": "shelf",
+        "label": "Style"
+      }
+    ],
+    "corners": false,
+    "items": [
+      {
+        "action": "settings",
+        "x": 150,
+        "y": 64,
+        "size": 44,
+        "shape": "circle",
+        "background": "$text/00",
+        "color": "$textDim",
+        "icon": "gear",
+        "shadow": false
+      },
+      {
+        "action": "transfer",
+        "x": 206,
+        "y": 64,
+        "size": 44,
+        "shape": "circle",
+        "background": "$text/00",
+        "color": "$textDim",
+        "icon": "link",
+        "shadow": false
+      },
+      {
+        "action": "exit",
+        "x": 1206,
+        "y": 64,
+        "size": 44,
+        "shape": "circle",
+        "background": "$text/00",
+        "color": "$textDim",
+        "icon": "power",
+        "shadow": false
+      }
+    ]
+  },
+  "launch": {
+    "screen": "intro",
+    "intro": "hero",
+    "seconds": 1.6
+  }
+}

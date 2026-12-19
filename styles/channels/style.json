@@ -1,0 +1,242 @@
+{
+  "folders": true,
+  "name": "Channels",
+  "author": "nx2-flow",
+  "description": "Four by three channels on pages, white pinstripes, a curved bar with the clock: in the manner of a well-known home console's menu of 2006.",
+  "endless": false,
+  "arrange": {
+    "columns": 4,
+    "rows": 3
+  },
+  "theme": "light",
+  "palette": {
+    "background": "#FCFCFD",
+    "background2": "#EEF0F2",
+    "accent": "#34BEED",
+    "text": "#50555B",
+    "textDim": "#8F959B",
+    "panel": "#EDEEF0"
+  },
+  "colors": {
+    "background": "$background",
+    "surface": "$panel",
+    "surfaceHi": "#FFFFFF",
+    "accent": "$accent",
+    "focus": "$accent",
+    "text": "$text",
+    "textDim": "$textDim",
+    "badge": "$textDim/40",
+    "line": "$textDim/50",
+    "hintBar": "$panel"
+  },
+  "background": [
+    {
+      "type": "gradient",
+      "top": "$background",
+      "bottom": "$background2",
+      "from": 0,
+      "to": 1
+    },
+    {
+      "type": "scanlines",
+      "color": "$textDim/22",
+      "size": 4
+    },
+    {
+      "type": "bar",
+      "from": 0.8,
+      "amplitude": 50,
+      "flat": 0.56,
+      "top": "$panel",
+      "bottom": "$panel",
+      "color": "$accent",
+      "line": 3
+    },
+    {
+      "type": "gradient",
+      "top": "$text/00",
+      "bottom": "$text/2C",
+      "from": 0.8,
+      "to": 1
+    }
+  ],
+  "cover": {
+    "reflection": false,
+    "float": false,
+    "case": false,
+    "outline": "$accent"
+  },
+  "text": {
+    "header": false,
+    "host": false,
+    "counter": false,
+    "battery": false,
+    "title": {
+      "show": true,
+      "y": 546,
+      "size": 20,
+      "color": "$textDim"
+    },
+    "subtitle": false,
+    "clock": {
+      "show": true,
+      "y": 650,
+      "size": 60,
+      "color": "$textDim/C0"
+    },
+    "texts": [
+      {
+        "text": "{weekday} {shortdate}",
+        "x": 640,
+        "y": 696,
+        "size": 23,
+        "color": "$textDim",
+        "align": "center"
+      }
+    ]
+  },
+  "buttons": {
+    "pills": false,
+    "corners": false,
+    "items": [
+      {
+        "action": "settings",
+        "x": 112,
+        "y": 640,
+        "size": 108,
+        "shape": "circle",
+        "background": "$background",
+        "color": "$accent",
+        "ring": "$textDim/70",
+        "ringWidth": 4,
+        "text": "nx2",
+        "textSize": 30,
+        "shadow": true
+      },
+      {
+        "action": "transfer",
+        "x": 1168,
+        "y": 640,
+        "size": 108,
+        "shape": "circle",
+        "background": "$background",
+        "color": "$accent",
+        "ring": "$textDim/70",
+        "ringWidth": 4,
+        "icon": "mail",
+        "shadow": true
+      },
+      {
+        "action": "shelf",
+        "x": 228,
+        "y": 684,
+        "size": 42,
+        "background": "$background",
+        "color": "$textDim",
+        "icon": "shelf",
+        "ring": "$textDim/48",
+        "ringWidth": 2
+      },
+      {
+        "action": "views",
+        "x": 284,
+        "y": 684,
+        "size": 42,
+        "background": "$background",
+        "color": "$textDim",
+        "icon": "search",
+        "ring": "$textDim/48",
+        "ringWidth": 2
+      },
+      {
+        "action": "source",
+        "x": 346,
+        "y": 684,
+        "w": 60,
+        "h": 36,
+        "shape": "rounded",
+        "background": "$background",
+        "color": "$textDim",
+        "text": "{source}",
+        "textSize": 16,
+        "ring": "$textDim/48",
+        "ringWidth": 2
+      },
+      {
+        "action": "start_settings",
+        "x": 934,
+        "y": 684,
+        "size": 42,
+        "background": "$background",
+        "color": "$textDim",
+        "icon": "check",
+        "ring": "$textDim/48",
+        "ringWidth": 2
+      },
+      {
+        "action": "options",
+        "x": 996,
+        "y": 684,
+        "size": 42,
+        "background": "$background",
+        "color": "$textDim",
+        "icon": "info",
+        "ring": "$textDim/48",
+        "ringWidth": 2
+      },
+      {
+        "action": "exit",
+        "x": 1052,
+        "y": 684,
+        "size": 42,
+        "background": "$background",
+        "color": "$textDim",
+        "icon": "power",
+        "ring": "$textDim/48",
+        "ringWidth": 2
+      },
+      {
+        "action": "page_prev",
+        "x": 38,
+        "y": 270,
+        "size": 56,
+        "background": "#FFFFFF00",
+        "color": "$accent",
+        "icon": "left",
+        "shadow": false
+      },
+      {
+        "action": "page_next",
+        "x": 1242,
+        "y": 270,
+        "size": 56,
+        "background": "#FFFFFF00",
+        "color": "$accent",
+        "icon": "right",
+        "shadow": false
+      }
+    ]
+  },
+  "cursor": {
+    "shape": "hand",
+    "size": 72,
+    "player": true,
+    "playerText": "P1",
+    "playerColor": "$accent"
+  },
+  "launch": {
+    "screen": "banner",
+    "intro": "fade",
+    "seconds": 1.0,
+    "backdrop": "#000000",
+    "frameTop": "$background",
+    "frameBottom": "$background2",
+    "border": "$textDim/60",
+    "bar": "$panel",
+    "button": "$background",
+    "buttonText": "$text",
+    "ring": "$accent",
+    "text": "$text",
+    "textDim": "$textDim"
+  }
+}

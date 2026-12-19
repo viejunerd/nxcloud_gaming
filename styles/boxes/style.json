@@ -1,0 +1,93 @@
+{
+  "folders": true,
+  "name": "Boxes",
+  "author": "nx2-flow",
+  "description": "White boxes five across on a soft daylight backdrop, scrolling down: the picture, then name, maker, version and kind.",
+  "endless": false,
+  "navigation": {
+    "type": "grid",
+    "columns": 5
+  },
+  "theme": "light",
+  "palette": {
+    "background": "#F5F7FC",
+    "background2": "#E3E8F2",
+    "accent": "#3D7BFA",
+    "text": "#1E2330",
+    "textDim": "#687083",
+    "panel": "#FFFFFF",
+    "shadow": "#1C2B4F",
+    "glow2": "#FFD6E5",
+    "badge": "#E2E7F0",
+    "line": "#D5DBE6"
+  },
+  "colors": {
+    "background": "$background",
+    "rail": "$panel",
+    "surface": "$panel",
+    "surfaceHi": "$panel",
+    "badge": "$badge",
+    "accent": "$accent",
+    "accentDim": "$accent/80",
+    "focus": "$accent",
+    "text": "$text",
+    "textDim": "$textDim",
+    "onAccent": "#FFFFFF",
+    "line": "$line",
+    "hintBar": "$badge",
+    "wall": "$background",
+    "horizon": "$background2"
+  },
+  "background": [
+    {
+      "type": "gradient",
+      "top": "$background",
+      "bottom": "$background2",
+      "from": 0,
+      "to": 1
+    },
+    {
+      "type": "glow",
+      "color": "$accent",
+      "x": 0.05,
+      "y": 0.0,
+      "radius": 640,
+      "alpha": 0.2
+    },
+    {
+      "type": "glow",
+      "color": "$glow2",
+      "x": 0.98,
+      "y": 0.95,
+      "radius": 600,
+      "alpha": 0.3
+    },
+    {
+      "type": "glow",
+      "color": "$panel",
+      "x": 0.55,
+      "y": 0.45,
+      "radius": 520,
+      "alpha": 0.35
+    }
+  ],
+  "cover": {
+    "reflection": false,
+    "float": false,
+    "case": false,
+    "outline": "$accent"
+  },
+  "text": {
+    "header": true,
+    "host": false,
+    "counter": true,
+    "title": false,
+    "subtitle": false
+  },
+  "launch": {
+    "screen": "intro",
+    "intro": "zoom",
+    "seconds": 0.8,
+    "ring": "$accent"
+  }
+}

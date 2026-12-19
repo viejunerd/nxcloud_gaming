@@ -16,20 +16,40 @@ struct Color {
     Uint8 r, g, b, a = 255;
 };
 
-// Palette — "OLED premium" (docs-design/green-nx-redesign.dc.html, card 1a)
-constexpr Color kBg{10, 13, 18};          // #0A0D12 global background
-constexpr Color kBar{14, 17, 24};         // #0E1118 footer / header bands
-constexpr Color kSurface{22, 27, 36};     // #161B24 cards, rows, name plates
-constexpr Color kSurfaceHi{33, 40, 54};   // #212836 focused surface / chips
-constexpr Color kAccent{16, 124, 16};     // #107C10 brand, active tabs, values
-constexpr Color kFocus{47, 191, 47};      // #2FBF2F ONLY for the focus system
-constexpr Color kText{240, 243, 248};     // #F0F3F8 primary text
-constexpr Color kTextDim{152, 162, 179};  // #98A2B3 secondary text, hints
-constexpr Color kWarn{240, 180, 60};      // #F0B43C favorites, notices
-constexpr Color kError{232, 104, 104};    // #E86868 errors
-constexpr Color kChip{28, 34, 48};        // #1C2230 button chips, separators
-constexpr Color kChipEdge{42, 50, 66};    // #2A3242 chip border
-constexpr Color kFaint{91, 100, 116};     // #5b6474 tertiary (counters, idle tabs)
+// Palette — "OLED premium" (docs-design/green-nx-redesign.dc.html, card 1a).
+// These are the defaults; the style in use repaints them (App's apply_look).
+struct Palette {
+    Color bg{10, 13, 18};          // #0A0D12 global background
+    Color bar{14, 17, 24};         // #0E1118 footer / header bands
+    Color surface{22, 27, 36};     // #161B24 cards, rows, name plates
+    Color surface_hi{33, 40, 54};  // #212836 focused surface / chips
+    Color accent{16, 124, 16};     // #107C10 brand, active tabs, values
+    Color on_accent{240, 243, 248};  // text and icons on an accent fill
+    Color focus{47, 191, 47};      // #2FBF2F ONLY for the focus system
+    Color text{240, 243, 248};     // #F0F3F8 primary text
+    Color text_dim{152, 162, 179};  // #98A2B3 secondary text, hints
+    Color warn{240, 180, 60};      // #F0B43C favorites, notices
+    Color error{232, 104, 104};    // #E86868 errors
+    Color chip{28, 34, 48};        // #1C2230 button chips, separators
+    Color chip_edge{42, 50, 66};   // #2A3242 chip border
+    Color faint{91, 100, 116};     // #5b6474 tertiary (counters, idle tabs)
+};
+inline Palette palette;
+
+inline const Color& kBg = palette.bg;
+inline const Color& kBar = palette.bar;
+inline const Color& kSurface = palette.surface;
+inline const Color& kSurfaceHi = palette.surface_hi;
+inline const Color& kAccent = palette.accent;
+inline const Color& kOnAccent = palette.on_accent;
+inline const Color& kFocus = palette.focus;
+inline const Color& kText = palette.text;
+inline const Color& kTextDim = palette.text_dim;
+inline const Color& kWarn = palette.warn;
+inline const Color& kError = palette.error;
+inline const Color& kChip = palette.chip;
+inline const Color& kChipEdge = palette.chip_edge;
+inline const Color& kFaint = palette.faint;
 
 // XS 24 hints/captions · Note(S) 30 metadata/status · Body(M) 38 tabs/rows ·
 // Title(L) 54 screen+game titles · Huge(XL) 100 sign-in code, logo.
@@ -60,8 +80,19 @@ public:
                       Color color);
     int text_width(const std::string& utf8, FontSize size);
 
+    // Text at any size in pixels, white (tint it when drawing), for the styles.
+    // Cached like the rest; `ascent` is how far the baseline is from the top.
+    SDL_Texture* sized_text(const std::string& utf8, int px, bool bold,
+                            int* width, int* height, int* ascent);
+    int sized_text_width(const std::string& utf8, int px, bool bold);
+
     SDL_Texture* texture_from_memory(const void* data, size_t size);
     void draw_texture(SDL_Texture* texture, const SDL_Rect& destination);
+
+    // The app's logo: whole (made for 220 px), and its shape alone in one
+    // colour (made for 44 px).
+    void logo(const SDL_Rect& rect, Uint8 alpha = 255);
+    void logo_mark(const SDL_Rect& rect, Color color);
 
     // Simple pulsing loading dot row.
     void spinner(int cx, int y, Uint32 ticks);
@@ -75,7 +106,11 @@ private:
     SDL_Window* window_ = nullptr;
     SDL_Renderer* renderer_ = nullptr;
     TTF_Font* fonts_[5] = {};
-    void* font_data_ = nullptr;  // shared system font blob (not owned)
+    TTF_Font* sized_font(int px, bool bold);
+    TTF_Font* open_font(int px);
+    std::unordered_map<int, TTF_Font*> sized_fonts_;  // px * 2 + bold
+    const void* font_data_ = nullptr;  // shared system font blob (not owned)
+    size_t font_size_ = 0;
 
     struct CachedText {
         SDL_Texture* texture;
@@ -84,6 +119,10 @@ private:
     };
     std::unordered_map<std::string, CachedText> text_cache_;
     void trim_text_cache();
+
+    void drop_logo();
+    SDL_Texture* logo_ = nullptr;
+    SDL_Texture* logo_mark_ = nullptr;
 };
 
 }  // namespace gnx::gfx

@@ -12,13 +12,13 @@ include $(DEVKITPRO)/libnx/switch_rules
 
 APP_TITLE   := green-nx
 APP_AUTHOR  := rmrf404
-APP_VERSION := 1.0.31pre1
+APP_VERSION := 1.1.0
 APP_ICON    := icon.jpg
 
 TARGET   := green-nx
 BUILD    := build-switch
-SOURCES  := src/core src/switch vendor
-INCLUDES := src vendor deps/shim/include
+SOURCES  := src/core src/switch src/switch/styles vendor vendor/quickjs
+INCLUDES := src vendor vendor/quickjs deps/shim/include
 ROMFS    := romfs
 
 DEFINES := -DGNX_VERSION=\"$(APP_VERSION)\"

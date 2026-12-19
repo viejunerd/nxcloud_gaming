@@ -24,6 +24,19 @@ struct Game {
     bool ad_playable = false;      // the xgpuwebf2p offering will stream it
     int max_session_secs = 0;      // ad-supported runs are capped; 0 = no cap
 
+    // Store metadata behind the Browse tab, filled by fetch_details() for the
+    // playable titles. Dates are "YYYY-MM-DD", empty when unknown.
+    std::string added;       // when it joined the subscription
+    std::string leaving;     // announced date it leaves it
+    std::string released;
+    double price = -1;       // what the store charges now, USD; < 0 = unknown
+    double msrp = -1;        // ... and before any discount
+    int popular_rank = 0;    // place in "most popular on cloud"; 0 = not in it
+    std::vector<std::string> tags;  // filter values, see browse.hpp
+    std::string publisher;
+    std::string tile_url;  // square icon and wide picture, as the store has
+    std::string hero_url;  // them (add ?w= to ask for a size); may be empty
+
     // What the library grid lists.
     bool playable() const { return owned || in_subscription || ad_playable; }
 

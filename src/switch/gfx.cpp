@@ -1,5 +1,7 @@
 #include "gfx.hpp"
 
+#include "logo_png.h"
+
 #include <SDL2/SDL_image.h>
 
 #ifdef __SWITCH__
@@ -32,25 +34,42 @@ bool Gfx::init() {
     if (R_SUCCEEDED(plGetSharedFontByType(&shared_font,
                                           PlSharedFontType_Standard))) {
         font_data_ = shared_font.address;
-        for (int i = 0; i < 5; ++i) {
-            SDL_RWops* rw =
-                SDL_RWFromConstMem(shared_font.address, shared_font.size);
-            fonts_[i] = TTF_OpenFontRW(rw, 1, kFontPx[i]);
-        }
+        font_size_ = shared_font.size;
     }
-#else
-    const char* path = "/System/Library/Fonts/Helvetica.ttc";
-    for (int i = 0; i < 5; ++i) fonts_[i] = TTF_OpenFont(path, kFontPx[i]);
 #endif
+    for (int i = 0; i < 5; ++i) fonts_[i] = open_font(kFontPx[i]);
     return fonts_[0] != nullptr;
 }
 
+TTF_Font* Gfx::open_font(int px) {
+#ifdef __SWITCH__
+    if (!font_data_) return nullptr;
+    return TTF_OpenFontRW(
+        SDL_RWFromConstMem(font_data_, static_cast<int>(font_size_)), 1, px);
+#else
+    return TTF_OpenFont("/System/Library/Fonts/Helvetica.ttc", px);
+#endif
+}
+
+TTF_Font* Gfx::sized_font(int px, bool bold) {
+    TTF_Font*& handle = sized_fonts_[px * 2 + (bold ? 1 : 0)];
+    if (!handle) {
+        handle = open_font(px);
+        if (handle && bold) TTF_SetFontStyle(handle, TTF_STYLE_BOLD);
+    }
+    return handle;
+}
+
 void Gfx::shutdown() {
+    drop_logo();
     for (auto& [key, cached] : text_cache_)
         SDL_DestroyTexture(cached.texture);
     text_cache_.clear();
     for (TTF_Font*& handle : fonts_)
         if (handle) TTF_CloseFont(handle), handle = nullptr;
+    for (auto& [key, handle] : sized_fonts_)
+        if (handle) TTF_CloseFont(handle);
+    sized_fonts_.clear();
     if (renderer_) SDL_DestroyRenderer(renderer_);
     if (window_) SDL_DestroyWindow(window_);
     IMG_Quit();
@@ -96,6 +115,7 @@ bool Gfx::resume() {
 }
 
 void Gfx::suspend() {
+    drop_logo();
     for (auto& [key, cached] : text_cache_)
         SDL_DestroyTexture(cached.texture);
     text_cache_.clear();
@@ -165,6 +185,37 @@ SDL_Texture* Gfx::render_text(const std::string& utf8, FontSize size,
     return texture;
 }
 
+SDL_Texture* Gfx::sized_text(const std::string& utf8, int px, bool bold,
+                             int* width, int* height, int* ascent) {
+    TTF_Font* handle = sized_font(px, bold);
+    if (!handle || utf8.empty()) return nullptr;
+    *ascent = TTF_FontAscent(handle);
+    std::string key = (bold ? "B" : "P") + std::to_string(px) + "|" + utf8;
+    auto found = text_cache_.find(key);
+    if (found == text_cache_.end()) {
+        SDL_Surface* surface = TTF_RenderUTF8_Blended(handle, utf8.c_str(),
+                                                      {255, 255, 255, 255});
+        if (!surface) return nullptr;
+        SDL_Texture* texture =
+            SDL_CreateTextureFromSurface(renderer_, surface);
+        CachedText cached = {texture, surface->w, surface->h, 0};
+        SDL_FreeSurface(surface);
+        if (!texture) return nullptr;
+        found = text_cache_.emplace(std::move(key), cached).first;
+    }
+    found->second.last_used = SDL_GetTicks();
+    *width = found->second.width;
+    *height = found->second.height;
+    return found->second.texture;
+}
+
+int Gfx::sized_text_width(const std::string& utf8, int px, bool bold) {
+    TTF_Font* handle = sized_font(px, bold);
+    int width = 0;
+    if (handle) TTF_SizeUTF8(handle, utf8.c_str(), &width, nullptr);
+    return width;
+}
+
 int Gfx::text(const std::string& utf8, int x, int y, FontSize size,
               Color color) {
     if (utf8.empty()) return 0;
@@ -198,6 +249,26 @@ SDL_Texture* Gfx::texture_from_memory(const void* data, size_t size) {
 
 void Gfx::draw_texture(SDL_Texture* texture, const SDL_Rect& destination) {
     SDL_RenderCopy(renderer_, texture, nullptr, &destination);
+}
+
+void Gfx::logo(const SDL_Rect& rect, Uint8 alpha) {
+    if (!logo_) logo_ = texture_from_memory(kLogoPng, sizeof(kLogoPng));
+    if (!logo_) return;
+    SDL_SetTextureAlphaMod(logo_, alpha);
+    draw_texture(logo_, rect);
+}
+
+void Gfx::logo_mark(const SDL_Rect& rect, Color color) {
+    if (!logo_mark_)
+        logo_mark_ = texture_from_memory(kLogoMarkPng, sizeof(kLogoMarkPng));
+    if (!logo_mark_) return;
+    SDL_SetTextureColorMod(logo_mark_, color.r, color.g, color.b);
+    draw_texture(logo_mark_, rect);
+}
+
+void Gfx::drop_logo() {
+    for (SDL_Texture** texture : {&logo_, &logo_mark_})
+        if (*texture) SDL_DestroyTexture(*texture), *texture = nullptr;
 }
 
 void Gfx::spinner(int cx, int y, Uint32 ticks) {

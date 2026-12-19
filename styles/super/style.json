@@ -1,0 +1,475 @@
+{
+  "name": "Super",
+  "author": "nx2-flow",
+  "description": "Wide 16-bit cartridges in a row over a moving lavender check.",
+  "endless": true,
+  "navigation": {
+    "type": "line",
+    "select": "start"
+  },
+  "theme": "light",
+  "palette": {
+    "background": "#E4E1EF",
+    "background2": "#D5D0E6",
+    "accent": "#6A48C0",
+    "text": "#34226A",
+    "textDim": "#6C5CA0",
+    "panel": "#F7F6FB",
+    "line": "#B9B1D6"
+  },
+  "colors": {
+    "background": "$background",
+    "wall": "$background",
+    "horizon": "$background2",
+    "text": "$text",
+    "textDim": "$textDim",
+    "accent": "$accent",
+    "accentDim": "$accent/80",
+    "focus": "$accent",
+    "onAccent": "#FFFFFF",
+    "surface": "$panel",
+    "surfaceHi": "$line/70",
+    "badge": "$line",
+    "line": "$line",
+    "hintBar": "$background"
+  },
+  "background": [
+    {
+      "type": "checker",
+      "color": "$background2",
+      "top": "$background",
+      "size": [
+        48,
+        48
+      ],
+      "scroll": [
+        16,
+        10
+      ]
+    },
+    {
+      "type": "gradient",
+      "top": "$background2/00",
+      "bottom": "$background2/C0",
+      "from": 0.5,
+      "to": 0.9
+    }
+  ],
+  "panels": [
+    {
+      "type": "box",
+      "x": 0,
+      "y": 0,
+      "w": 1280,
+      "h": 110,
+      "radius": 0,
+      "top": "$panel",
+      "bottom": "$panel",
+      "shadow": true
+    },
+    {
+      "type": "box",
+      "x": 0,
+      "y": 110,
+      "w": 1280,
+      "h": 3,
+      "radius": 0,
+      "color": "$line"
+    },
+    {
+      "type": "box",
+      "x": 0,
+      "y": 626,
+      "w": 1280,
+      "h": 3,
+      "radius": 0,
+      "color": "$line"
+    },
+    {
+      "type": "box",
+      "x": 0,
+      "y": 629,
+      "w": 1280,
+      "h": 91,
+      "radius": 0,
+      "top": "$panel",
+      "bottom": "$panel"
+    },
+    {
+      "type": "box",
+      "x": 352,
+      "y": 496,
+      "w": 576,
+      "h": 90,
+      "radius": 12,
+      "color": "$accent",
+      "shadow": true
+    },
+    {
+      "type": "box",
+      "x": 356,
+      "y": 500,
+      "w": 568,
+      "h": 82,
+      "radius": 9,
+      "top": "$panel",
+      "bottom": "$panel"
+    }
+  ],
+  "cover": {
+    "reflection": false,
+    "float": false,
+    "case": false,
+    "outline": "$accent",
+    "pixelate": 4
+  },
+  "models": {
+    "cart16": {
+      "parts": [
+        {
+          "box": [
+            0,
+            0,
+            0,
+            0.96,
+            1.0,
+            0.2
+          ],
+          "color": "#B9B9C1"
+        },
+        {
+          "box": [
+            -0.595,
+            0.04,
+            0.02,
+            0.23,
+            0.92,
+            0.16
+          ],
+          "color": "#AEAEB7"
+        },
+        {
+          "box": [
+            0.595,
+            0.04,
+            0.02,
+            0.23,
+            0.92,
+            0.16
+          ],
+          "color": "#AEAEB7"
+        },
+        {
+          "box": [
+            0,
+            -0.27,
+            -0.102,
+            0.88,
+            0.42,
+            0.004
+          ],
+          "color": "#1E1E22"
+        },
+        {
+          "box": [
+            0.0,
+            -0.27,
+            -0.105,
+            0.84,
+            0.38,
+            0.004
+          ],
+          "color": "#F4F4F4",
+          "label": "front"
+        },
+        {
+          "box": [
+            0,
+            0.255,
+            -0.096,
+            0.8,
+            0.38,
+            0.004
+          ],
+          "color": "#8E8E98"
+        },
+        {
+          "box": [
+            0,
+            0.27,
+            -0.098,
+            0.76,
+            0.32,
+            0.004
+          ],
+          "color": "#B9B9C1"
+        },
+        {
+          "box": [
+            -0.133,
+            0.27,
+            -0.099,
+            0.01,
+            0.32,
+            0.004
+          ],
+          "color": "#8E8E98"
+        },
+        {
+          "box": [
+            0.133,
+            0.27,
+            -0.099,
+            0.01,
+            0.32,
+            0.004
+          ],
+          "color": "#8E8E98"
+        },
+        {
+          "box": [
+            -0.595,
+            -0.29,
+            -0.061,
+            0.23,
+            0.012,
+            0.004
+          ],
+          "color": "#8E8E98"
+        },
+        {
+          "box": [
+            -0.595,
+            -0.12,
+            -0.061,
+            0.23,
+            0.012,
+            0.004
+          ],
+          "color": "#8E8E98"
+        },
+        {
+          "box": [
+            -0.595,
+            0.05,
+            -0.061,
+            0.23,
+            0.012,
+            0.004
+          ],
+          "color": "#8E8E98"
+        },
+        {
+          "box": [
+            -0.595,
+            0.22,
+            -0.061,
+            0.23,
+            0.012,
+            0.004
+          ],
+          "color": "#8E8E98"
+        },
+        {
+          "box": [
+            -0.595,
+            0.38,
+            -0.061,
+            0.23,
+            0.012,
+            0.004
+          ],
+          "color": "#8E8E98"
+        },
+        {
+          "box": [
+            -0.64,
+            0.43,
+            -0.062,
+            0.035,
+            0.035,
+            0.004
+          ],
+          "color": "#62626C"
+        },
+        {
+          "box": [
+            -0.64,
+            0.43,
+            -0.064,
+            0.016,
+            0.016,
+            0.004
+          ],
+          "color": "#C8C8A0"
+        },
+        {
+          "box": [
+            0.595,
+            -0.29,
+            -0.061,
+            0.23,
+            0.012,
+            0.004
+          ],
+          "color": "#8E8E98"
+        },
+        {
+          "box": [
+            0.595,
+            -0.12,
+            -0.061,
+            0.23,
+            0.012,
+            0.004
+          ],
+          "color": "#8E8E98"
+        },
+        {
+          "box": [
+            0.595,
+            0.05,
+            -0.061,
+            0.23,
+            0.012,
+            0.004
+          ],
+          "color": "#8E8E98"
+        },
+        {
+          "box": [
+            0.595,
+            0.22,
+            -0.061,
+            0.23,
+            0.012,
+            0.004
+          ],
+          "color": "#8E8E98"
+        },
+        {
+          "box": [
+            0.595,
+            0.38,
+            -0.061,
+            0.23,
+            0.012,
+            0.004
+          ],
+          "color": "#8E8E98"
+        },
+        {
+          "box": [
+            0.64,
+            0.43,
+            -0.062,
+            0.035,
+            0.035,
+            0.004
+          ],
+          "color": "#62626C"
+        },
+        {
+          "box": [
+            0.64,
+            0.43,
+            -0.064,
+            0.016,
+            0.016,
+            0.004
+          ],
+          "color": "#C8C8A0"
+        },
+        {
+          "box": [
+            0,
+            0.505,
+            0,
+            0.8,
+            0.012,
+            0.14
+          ],
+          "color": "#62626C"
+        }
+      ],
+      "labelColor": "#202024"
+    }
+  },
+  "text": {
+    "font": "pixel",
+    "pixel": 2,
+    "header": false,
+    "host": false,
+    "counter": false,
+    "title": {
+      "show": true,
+      "y": 532,
+      "size": 30
+    },
+    "subtitle": {
+      "show": true,
+      "y": 564,
+      "size": 20,
+      "color": "$textDim"
+    },
+    "texts": [
+      {
+        "text": "GAME  SELECT",
+        "x": 642,
+        "y": 76,
+        "size": 40,
+        "align": "center",
+        "color": "$text/C0"
+      },
+      {
+        "text": "GAME  SELECT",
+        "x": 640,
+        "y": 74,
+        "size": 40,
+        "align": "center",
+        "color": "$accent"
+      },
+      {
+        "text": "{index} / {count}",
+        "x": 1220,
+        "y": 70,
+        "size": 20,
+        "align": "right",
+        "color": "$textDim"
+      },
+      {
+        "text": "{time}",
+        "x": 60,
+        "y": 70,
+        "size": 20,
+        "color": "$textDim"
+      }
+    ]
+  },
+  "buttons": {
+    "pills": [
+      {
+        "action": "play",
+        "label": "START"
+      },
+      {
+        "action": "options",
+        "label": "OPTIONS"
+      },
+      {
+        "action": "flip",
+        "label": "FLIP"
+      },
+      {
+        "action": "shelf",
+        "label": "STYLE"
+      }
+    ],
+    "corners": true
+  },
+  "launch": {
+    "screen": "intro",
+    "intro": "insert",
+    "seconds": 1.4
+  }
+}

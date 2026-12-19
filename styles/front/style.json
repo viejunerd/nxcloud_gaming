@@ -1,0 +1,279 @@
+{
+  "folders": false,
+  "name": "Front",
+  "author": "nx2-flow",
+  "description": "Dark and cinematic: the chosen game's picture fills the screen, a row of small tiles at the top, its big title at the left with Play: in the manner of a well-known console's home screen of 2020.",
+  "endless": false,
+  "navigation": {
+    "type": "line",
+    "select": "start"
+  },
+  "theme": "dark",
+  "palette": {
+    "background": "#07090D",
+    "background2": "#040507",
+    "accent": "#F4F6FA",
+    "text": "#F4F6FA",
+    "textDim": "#A9AFBB",
+    "panel": "#1B1F27",
+    "avatar": "#3D7FE6",
+    "deep": "#16306A",
+    "dusk": "#2D1B58"
+  },
+  "colors": {
+    "background": "$background",
+    "surface": "$panel",
+    "surfaceHi": "#2A303C",
+    "accent": "$accent",
+    "focus": "$accent",
+    "text": "$text",
+    "textDim": "$textDim",
+    "badge": "#3A4150",
+    "line": "#3A4150",
+    "hintBar": "#12151B"
+  },
+  "glass": {
+    "blur": 22,
+    "tint": "#FFFFFF24",
+    "edge": "#FFFFFF60",
+    "edgeWidth": 1,
+    "shine": 0.2,
+    "saturation": 1.2
+  },
+  "background": [
+    {
+      "type": "gradient",
+      "top": "$background",
+      "bottom": "$background2",
+      "from": 0,
+      "to": 1
+    },
+    {
+      "type": "glow",
+      "color": "$deep",
+      "x": 0.78,
+      "y": 0.22,
+      "radius": 640,
+      "alpha": 0.55
+    },
+    {
+      "type": "glow",
+      "color": "$dusk",
+      "x": 0.32,
+      "y": 0.95,
+      "radius": 520,
+      "alpha": 0.4
+    },
+    {
+      "type": "selected",
+      "fit": "cover",
+      "fallback": "cover",
+      "alpha": 1,
+      "speed": 0
+    },
+    {
+      "type": "gradient",
+      "top": "$background/50",
+      "bottom": "$background/50",
+      "from": 0,
+      "to": 1
+    },
+    {
+      "type": "gradient",
+      "top": "$background/C8",
+      "bottom": "$background/00",
+      "from": 0,
+      "to": 0.36
+    },
+    {
+      "type": "glow",
+      "color": "$background",
+      "x": 0.0,
+      "y": 0.68,
+      "radius": 820,
+      "alpha": 0.75
+    },
+    {
+      "type": "gradient",
+      "top": "$background/00",
+      "bottom": "$background",
+      "from": 0.46,
+      "to": 1
+    }
+  ],
+  "cover": {
+    "reflection": false,
+    "float": false,
+    "case": false,
+    "outline": "$accent"
+  },
+  "text": {
+    "header": false,
+    "host": false,
+    "counter": false,
+    "battery": false,
+    "title": {
+      "show": true,
+      "x": 72,
+      "y": 430,
+      "size": 54,
+      "align": "left",
+      "width": 640,
+      "lines": 2,
+      "color": "$text"
+    },
+    "subtitle": false,
+    "texts": [
+      {
+        "text": "{time12} {ampm}",
+        "x": 1240,
+        "y": 55,
+        "size": 25,
+        "color": "$text",
+        "align": "right"
+      },
+      {
+        "text": "{publisher}",
+        "x": 74,
+        "y": 362,
+        "size": 18,
+        "color": "$textDim"
+      },
+      {
+        "text": "{count} {items}",
+        "x": 74,
+        "y": 692,
+        "size": 16,
+        "color": "$textDim"
+      }
+    ]
+  },
+  "buttons": {
+    "pills": false,
+    "corners": false,
+    "x": "start_settings",
+    "y": "options",
+    "items": [
+      {
+        "action": "games",
+        "x": 111,
+        "y": 46,
+        "w": 100,
+        "h": 40,
+        "shape": "rounded",
+        "background": "#00000000",
+        "color": "$textDim",
+        "activeBackground": "$text/18",
+        "activeColor": "$text",
+        "text": "Games",
+        "textSize": 25,
+        "hint": false,
+        "shadow": false
+      },
+      {
+        "action": "media",
+        "x": 223,
+        "y": 46,
+        "w": 100,
+        "h": 40,
+        "shape": "rounded",
+        "background": "#00000000",
+        "color": "$textDim",
+        "activeBackground": "$text/18",
+        "activeColor": "$text",
+        "text": "Media",
+        "textSize": 25,
+        "hint": false,
+        "shadow": false
+      },
+      {
+        "action": "views",
+        "x": 924,
+        "y": 46,
+        "size": 44,
+        "background": "#00000000",
+        "color": "$text",
+        "icon": "search",
+        "shadow": false
+      },
+      {
+        "action": "settings",
+        "x": 984,
+        "y": 46,
+        "size": 44,
+        "background": "#00000000",
+        "color": "$text",
+        "icon": "gear",
+        "shadow": false
+      },
+      {
+        "action": "exit",
+        "x": 1044,
+        "y": 46,
+        "size": 40,
+        "background": "#00000000",
+        "color": "$textDim",
+        "icon": "power",
+        "shadow": false
+      },
+      {
+        "action": "shelf",
+        "x": 1104,
+        "y": 46,
+        "size": 40,
+        "shape": "circle",
+        "background": "$avatar",
+        "color": "#FFFFFF",
+        "icon": "user",
+        "ring": "$text/50",
+        "ringWidth": 2,
+        "shadow": false
+      },
+      {
+        "action": "play",
+        "x": 184,
+        "y": 548,
+        "w": 224,
+        "h": 52,
+        "size": 52,
+        "shape": "circle",
+        "background": "$text",
+        "color": "$background",
+        "text": "Play",
+        "textSize": 22,
+        "shadow": false
+      },
+      {
+        "action": "options",
+        "x": 338,
+        "y": 548,
+        "size": 52,
+        "shape": "circle",
+        "background": "$text/2A",
+        "color": "$text",
+        "icon": "more",
+        "glass": true,
+        "shadow": false
+      }
+    ]
+  },
+  "music": {
+    "perGame": true,
+    "volume": 0.6
+  },
+  "cursor": {
+    "shape": "arrow"
+  },
+  "media": {
+    "folder": "/nx2-flow/movies",
+    "extensions": [
+      "mp4",
+      "mkv"
+    ]
+  },
+  "launch": {
+    "screen": "intro",
+    "intro": "hero",
+    "seconds": 1.6
+  }
+}

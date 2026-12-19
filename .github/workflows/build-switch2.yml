@@ -58,7 +58,7 @@ jobs:
           cat "$DEVKITPRO/ounce-devkit-version.txt"
 
       - name: Run package verifier unit tests
-        run: python3 -m unittest tests/test_switch2_package.py -v
+        run: python3 -m unittest tests/test_switch2_package.py tests/test_styles.py tests/test_i18n.py -v
 
       - name: Build WebRTC deps for Switch 2 (libpeer/srtp/usrsctp/mbedtls)
         run: bash deps/build-switch2.sh --in-place

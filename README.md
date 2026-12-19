@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.png" width="160" alt="green-nx logo"></p>
+
 # green-nx
 
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20this%20project-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/davidkalil10)
@@ -22,6 +24,16 @@ or PCs involved.
   covers the **whole xCloud catalog** — titles you cannot stream yet are
   flagged with what they need (Game Pass, ad-supported), and a game that is
   not on xCloud at all says so instead of "nothing found"
+- **Browse tab** to sort and filter the library like xbox.com: recently added,
+  release date, title, popularity or price; by genre, availability,
+  subscription, players, input, age rating, price, technical features,
+  language and accessibility
+- **26 library styles**: 3D shelves, cover flow, carousels, grids, lists, glass
+  and pixel-art cartridges, or the classic green-nx grid — each with its
+  colours, font, glass and 3D cases to change, plus styles of your own from the
+  SD card (see [Styles](#styles))
+- **English and Spanish** menus: the console's language by default, or the one
+  picked in Settings → Language (the games' own is *Game language*)
 - **Native WebRTC streaming**: ICE (Teredo), DTLS-SRTP, SCTP data channels,
   RTP video/audio, NACK/PLI recovery — implemented on-console
 - **Hardware H.264 decoding** (`NVDEC` via FFmpeg's `NVTEGRA` hwaccel on Switch 1; native `GSV1` / `viddec` on Switch 2) with **GPU rendering** (`deko3d` zero-copy on Switch 1; `OunceVK` OpenGL ES 3.0 with luma sharpening and debug HUD on Switch 2)
@@ -53,9 +65,35 @@ or PCs involved.
 
 | Context | Buttons |
 | --- | --- |
-| Library | Left stick / d-pad move · **A** play · **Y** search · **X** refresh · **ZL** settings · **-** sign out · **+** exit |
-| Settings | Stream quality (720p / 1080p / 1080p HQ) · button layout (positional / labels) |
+| Library | Left stick / d-pad move (hold to scroll) · **A** open · **X** favorite · **Y** search · **L** / **R** tabs · **-** sort & filter · **ZR** refresh · **ZL** settings · **+** exit |
+| Styles | Press either **stick** for the next style · right stick turns the selected case · touch works everywhere |
+| Sort & filter | D-pad move · **A** pick · **X** clear filters · **B** back |
+| Settings | Style, colours & fonts, language, stream quality, button layout and the rest · **◀ ▶** change · **A** open |
 | In stream | Xbox controls mapped from the Switch pad · hold **-** + **+** to quit |
+
+## Styles
+
+**Settings → Style** lists every style and shows each one live as you move over
+it: **A** uses it, **◀ ▶** leaves it out of (or puts it back in) the ones a
+stick press goes through. **Settings → Colours & fonts** changes the look of
+the style in use — background, accent, text and panel colours (from swatches,
+or typed as `#RRGGBB`), font, text size, glass, reflections, 3D cases. Every
+style keeps its own look, and "The style's own look again" undoes it.
+
+The styles and their engine come from
+[nx2-flow](https://github.com/Olmectron/nx2-flow). A style is a folder with a
+`style.json` (background, palette, texts, buttons) and a `layout.js` (where each
+game stands), and nx2-flow's own can be used as they are:
+
+- Put it, as a folder or a `.zip`, in `sdmc:/switch/green-nx/styles/`.
+- Or press **X** on a built-in style in the list to copy it there, edit the
+  copy, and press **Y** to read it again without leaving the app.
+
+A style with an error is marked in the list with what is wrong, and the app goes
+back to Classic rather than leaving a broken screen. Not supported from
+nx2-flow: its sounds and music, launch screens, pointer, animated GIFs (only
+their first frame shows) and moving games between places. The built-in styles
+live in `styles/`; after changing one, run `python3 tools/embed_styles.py`.
 
 ## Build
 
@@ -99,14 +137,20 @@ python3 tools/verify_switch2_package.py green-nx-switch2.nro --link-map build-sw
 ### Layout
 
 ```
-src/core/            auth, catalog, HTTP, xCloud session + protocol
-src/switch/          UI (SDL2), covers, input
+src/core/            auth, catalog, HTTP, xCloud session + protocol,
+                     the menus' translations (i18n.*, lang_es.hpp)
+src/switch/          UI (SDL2), covers, input, the library's styles (skin.*)
+src/switch/styles/   nx2-flow's style engine, and its drawing on SDL2
+styles/              the built-in styles (style.json + layout.js each)
 src/switch/stream/   streaming engine: WebRTC glue, RTP jitter buffer,
                      NVDEC/deko3d (Switch 1) & viddec/OunceVK GLES3 (Switch 2),
                      Opus audio
 shaders/             deko3d video shaders (compiled by uam during Switch 1 make)
 deps/                build scripts (build-switch.sh / build-switch2.sh) + patches
-tools/               Switch 2 NRO & link-map verifier (verify_switch2_package.py)
+tools/               Switch 2 NRO & link-map verifier (verify_switch2_package.py),
+                     styles and logo embedders (embed_styles.py, embed_logo.py)
+assets/              the logo (icon.jpg is the one the home menu shows)
+vendor/              single-file libraries and QuickJS-ng
 ```
 
 ## Credits & Third-party software
@@ -114,6 +158,8 @@ tools/               Switch 2 NRO & link-map verifier (verify_switch2_package.py
 - **Original project:** [rmrf404/green-nx](https://github.com/rmrf404/green-nx) by **rmrf404** and contributors — thank you for building and open-sourcing `green-nx`!
 - **Nintendo Switch 2 port:** **David Kalil Braga** ([@davidkalil10](https://github.com/davidkalil10)) — Switch 2 `libounce` (`GSV1`/`viddec`) hardware H.264 decoder, `OunceVK` OpenGL ES 3.0 renderer, `Makefile.switch2`, dependency builder and CI verification.
 - **Switch 2 toolchain & libraries:** [ounce-devkit](https://github.com/ouncebrew/ounce-devkit), [libounce](https://github.com/ouncebrew/libounce), [OunceVK](https://github.com/ouncebrew/ouncevk), and [kaiHEN](https://github.com/ouncebrew/kaihen).
+
+- **Library styles:** [nx2-flow](https://github.com/Olmectron/nx2-flow) by **Olmectron** — the styles, their engine and pixel font (GPL-2.0-or-later; used here under the GPL's version 3).
 
 green-nx builds on these open-source projects:
 
@@ -128,6 +174,7 @@ green-nx builds on these open-source projects:
 | [SDL2](https://libsdl.org), SDL2_ttf, SDL2_image | zlib | UI rendering, input |
 | [Opus](https://opus-codec.org) | BSD-3 | Audio decoding |
 | [libcurl](https://curl.se) | curl | HTTPS |
+| [QuickJS-ng](https://github.com/quickjs-ng/quickjs) | MIT | Runs the styles' layouts |
 | [nlohmann/json](https://github.com/nlohmann/json) | MIT | JSON |
 | [devkitPro / libnx](https://devkitpro.org) | various | Switch toolchain and OS interface |
 

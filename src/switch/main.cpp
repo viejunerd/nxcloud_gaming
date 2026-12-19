@@ -27,11 +27,14 @@
 
 #include "../../vendor/json.hpp"
 #include "../core/auth.hpp"
+#include "../core/browse.hpp"
 #include "../core/catalog.hpp"
+#include "../core/i18n.hpp"
 #include "covers.hpp"
 #include "gfx.hpp"
 #include "names.hpp"
 #include "qr.hpp"
+#include "skin.hpp"
 
 #ifdef GNX_NATIVE_STREAM
 #include "stream/engine.hpp"
@@ -56,7 +59,8 @@ std::string data_path(const char* leaf) {
 // ---- Accounts -------------------------------------------------------------
 // More than one person can use the same console, so each signed-in account
 // owns a directory under users/ holding its tokens and its cached library:
-//   sdmc:/switch/green-nx/users/<id>/{tokens,games,consoles,favorites,history}.json
+//   sdmc:/switch/green-nx/users/<id>/{tokens,games,consoles,favorites,history,
+//                                     browse}.json
 // Device-wide state (settings, box art, logs) stays at the root, so switching
 // accounts keeps the console's own preferences and never re-downloads covers.
 // users.json is the registry: the known accounts plus which one is active.
@@ -84,7 +88,7 @@ std::string user_path(const char* leaf) {
 // Files that belong to an account rather than to the console.
 const char* const kAccountFiles[] = {"tokens.json", "games.json",
                                      "consoles.json", "favorites.json",
-                                     "history.json"};
+                                     "history.json", "browse.json"};
 
 void make_account_dir(const std::string& id) {
     mkdir((std::string(kDataDir) + "/users").c_str(), 0755);
@@ -193,18 +197,19 @@ void remember_gamertag(const std::string& gamertag) {
 // ---- Switch joystick button indices (libnx SDL2 port) ---------------------
 enum JoyButton {
     kBtnA = 0, kBtnB = 1, kBtnX = 2, kBtnY = 3,
+    kBtnLStick = 4, kBtnRStick = 5,
     kBtnL = 6, kBtnR = 7, kBtnZL = 8, kBtnZR = 9,
     kBtnPlus = 10, kBtnMinus = 11,
     kBtnLeft = 12, kBtnUp = 13, kBtnRight = 14, kBtnDown = 15,
 };
 
 enum class Scene {
-    Splash, SignIn, LoadingLibrary, Library, Detail, SourcePicker, Settings,
-    Accounts, Stream, Fatal
+    Splash, SignIn, LoadingLibrary, Library, Filters, Detail, SourcePicker,
+    Settings, Accounts, Styles, Look, Stream, Fatal
 };
 
-enum class LibraryTab { All, Favorites, History, Consoles };
-constexpr int kTabCount = 4;  // Consoles only shows with a linked console
+enum class LibraryTab { All, Browse, Favorites, History, Consoles };
+constexpr int kTabCount = 5;  // Consoles only shows with a linked console
 constexpr int kHistoryMax = 10;  // recently-played games kept
 
 #ifdef __SWITCH__
@@ -292,6 +297,7 @@ struct Settings {
     int debug_hud = 0;  // 0=off, 1=on: on-screen debug overlay while streaming
     int deadzone = 0;   // stick deadzone: index into kDeadzoneLabels/Values
     int nexus = 0;      // Xbox guide button combo: index into kNexusLabels
+    int ui_language = -1;  // of the menus: -1 = the console's, else kUiLanguage*
 };
 
 constexpr int kLanguageCount = 30;
@@ -357,6 +363,12 @@ struct App {
     std::vector<HintHit> hint_hits;  // footer chips recorded for touch taps
     UiSound ui_sound;
     std::unique_ptr<Covers> covers;
+    Skin skin;                     // how the library looks (skin.hpp)
+    Uint32 last_frame = 0;         // for its animations
+    std::string hero_id;           // the selected game, and since when: its
+    Uint32 hero_since = 0;         // wide picture waits for the cursor to rest
+    Scene styles_return = Scene::Library;  // where Styles and Look go back to
+    Scene look_return = Scene::Library;
     std::unique_ptr<Names> names;  // lazy name lookup for catalog search hits
     std::unique_ptr<XboxAuth> auth;
 
@@ -379,6 +391,12 @@ struct App {
     std::string query;
     int cursor = 0;
     LibraryTab tab = LibraryTab::All;
+    BrowseState browse;               // Browse tab: sort order + filter picks
+    std::vector<FilterGroup> filter_groups;  // Scene::Filters: what it offers
+    int filter_row = 0;      // left column: 0 = sort, then filter_groups
+    int filter_option = 0;   // right column: row in the highlighted group
+    int filter_scroll = 0;   // first option on screen
+    bool filter_in_options = false;  // which column has the focus
     std::vector<std::string> favorites;  // title_ids, marked by the user
     std::vector<std::string> history;    // title_ids, most-recent first
     std::atomic<int> load_state{0};  // 0 running, 1 ok, 2 error
@@ -388,6 +406,7 @@ struct App {
     Settings settings;
     int settings_cursor = 0;
     int accounts_cursor = 0;  // Scene::Accounts: row in the account picker
+    float spin = 0;             // right stick: the selected case turned by hand
     bool remove_armed = false;  // account picker: first X arms, second removes
     Scene settings_return = Scene::Library;  // scene to go back to from Settings
     bool signout_armed = false;  // Settings sign-out row: first A arms, second confirms
@@ -439,6 +458,9 @@ Settings load_settings() {
     settings.deadzone =
         std::clamp(data.value("deadzone", 0), 0, kDeadzoneLevels - 1);
     settings.nexus = std::clamp(data.value("nexus", 0), 0, kNexusModes - 1);
+    const std::string ui_language = data.value("ui_language", "auto");
+    for (int i = 0; i < kUiLanguages; ++i)
+        if (ui_language == kUiLanguageCodes[i]) settings.ui_language = i;
     return settings;
 }
 
@@ -455,7 +477,16 @@ void save_settings(const Settings& settings) {
                 {"sharpness", settings.sharpness},
                 {"debug_hud", settings.debug_hud},
                 {"deadzone", settings.deadzone},
-                {"nexus", settings.nexus}}.dump(2);
+                {"nexus", settings.nexus},
+                {"ui_language", settings.ui_language < 0
+                                    ? "auto"
+                                    : kUiLanguageCodes[settings.ui_language]}}
+               .dump(2);
+}
+
+void apply_ui_language(const Settings& settings) {
+    set_ui_language(settings.ui_language < 0 ? system_language()
+                                             : settings.ui_language);
 }
 
 // Streamed console's system language (BCP-47). Games without an in-game
@@ -502,25 +533,43 @@ void apply_region(const Settings& settings) {
 // ---- persistence ----------------------------------------------------------
 
 // v1 lacked boxArt, v2 held only the playable titles and no availability
-// flags, v3 predates the ad-supported offering: all force a refresh. The
+// flags, v3 predates the ad-supported offering, v4 the store metadata the
+// Browse tab sorts and filters on, v5 the publisher and the pictures the
+// styles show: all force a refresh. The
 // cache is the whole catalog (~2400 entries, ~300 KB), which is what search
 // needs to answer "is this game on xCloud?" without going back to the network.
-constexpr int kGamesCacheVersion = 4;
+constexpr int kGamesCacheVersion = 6;
 
 void save_games_cache(const std::vector<Game>& games) {
     json list = json::array();
-    for (const Game& game : games)
-        list.push_back({{"titleId", game.title_id},
-                        {"productId", game.product_id},
-                        {"name", game.name},
-                        {"boxArt", game.box_art_url},
-                        {"owned", game.owned},
-                        {"sub", game.subscription},
-                        {"mySub", game.in_subscription},
-                        {"ads", game.ad_supported},
-                        {"adsGranted", game.ad_granted},
-                        {"adsPlayable", game.ad_playable},
-                        {"maxSession", game.max_session_secs}});
+    for (const Game& game : games) {
+        json entry = {{"titleId", game.title_id},
+                      {"productId", game.product_id},
+                      {"name", game.name},
+                      {"boxArt", game.box_art_url},
+                      {"owned", game.owned},
+                      {"sub", game.subscription},
+                      {"mySub", game.in_subscription},
+                      {"ads", game.ad_supported},
+                      {"adsGranted", game.ad_granted},
+                      {"adsPlayable", game.ad_playable},
+                      {"maxSession", game.max_session_secs}};
+        // Only playable titles have these; leaving them out of the other
+        // ~2000 keeps the file from doubling in size for nothing.
+        if (!game.tags.empty()) {
+            entry["added"] = game.added;
+            entry["leaving"] = game.leaving;
+            entry["released"] = game.released;
+            entry["price"] = game.price;
+            entry["msrp"] = game.msrp;
+            entry["popular"] = game.popular_rank;
+            entry["tags"] = game.tags;
+            entry["publisher"] = game.publisher;
+            entry["tile"] = game.tile_url;
+            entry["hero"] = game.hero_url;
+        }
+        list.push_back(std::move(entry));
+    }
     std::ofstream out(user_path("games.json"), std::ios::trunc);
     out << json{{"version", kGamesCacheVersion}, {"games", list}}.dump();
 }
@@ -546,6 +595,16 @@ std::vector<Game> load_games_cache() {
         game.ad_granted = entry.value("adsGranted", false);
         game.ad_playable = entry.value("adsPlayable", false);
         game.max_session_secs = entry.value("maxSession", 0);
+        game.added = entry.value("added", "");
+        game.leaving = entry.value("leaving", "");
+        game.released = entry.value("released", "");
+        game.price = entry.value("price", -1.0);
+        game.msrp = entry.value("msrp", -1.0);
+        game.popular_rank = entry.value("popular", 0);
+        game.tags = entry.value("tags", std::vector<std::string>{});
+        game.publisher = entry.value("publisher", "");
+        game.tile_url = entry.value("tile", "");
+        game.hero_url = entry.value("hero", "");
         if (!game.title_id.empty()) games.push_back(std::move(game));
     }
     return games;
@@ -596,6 +655,29 @@ std::vector<std::string> load_id_list(const char* leaf) {
 void save_id_list(const char* leaf, const std::vector<std::string>& ids) {
     std::ofstream out(user_path(leaf), std::ios::trunc);
     out << json(ids).dump();
+}
+
+// Browse tab picks. Only well-formed tags come back in: the filter code
+// relies on the "<letter>:<value>" shape.
+BrowseState load_browse_state() {
+    BrowseState state;
+    std::ifstream in(user_path("browse.json"));
+    if (!in) return state;
+    json data = json::parse(in, nullptr, false);
+    if (data.is_discarded() || !data.is_object()) return state;
+    state.sort = static_cast<SortOrder>(
+        std::clamp(data.value("sort", 0), 0, kSortOrders - 1));
+    for (const json& tag : data.value("filters", json::array()))
+        if (tag.is_string() && tag.get<std::string>().size() > 2 &&
+            tag.get<std::string>()[1] == ':')
+            state.tags.push_back(tag.get<std::string>());
+    return state;
+}
+
+void save_browse_state(const BrowseState& state) {
+    std::ofstream out(user_path("browse.json"), std::ios::trunc);
+    out << json{{"sort", static_cast<int>(state.sort)},
+                {"filters", state.tags}}.dump();
 }
 
 bool is_favorite(const App& app, const std::string& id) {
@@ -660,7 +742,7 @@ void start_signin(App& app) {
 
 void start_library_load(App& app, bool force_refresh) {
     app.load_state = 0;
-    app.status = "Connecting to Xbox...";
+    app.status = tr("Connecting to Xbox...");
     // Pending lookups belong to the library we are about to replace.
     if (app.names) app.names->reset();
     app.worker = std::thread([&app, force_refresh] {
@@ -674,10 +756,10 @@ void start_library_load(App& app, bool force_refresh) {
                     return;
                 }
             }
-            app.status = "Fetching streaming credentials...";
+            app.status = tr("Fetching streaming credentials...");
             StreamingCredentials credentials =
                 app.auth->fetch_streaming_credentials();
-            app.status = "Loading your library...";
+            app.status = tr("Loading your library...");
             Http http;
             // Linked consoles for xHome remote play. Non-fatal: no consoles
             // (or an error here) just leaves the source picker hidden. The
@@ -722,11 +804,14 @@ void start_library_load(App& app, bool force_refresh) {
             std::vector<Game*> playable;
             for (Game& game : games)
                 if (game.playable()) playable.push_back(&game);
-            app.status = "Resolving names and covers (" +
-                         std::to_string(playable.size()) + " of " +
-                         std::to_string(games.size()) + " titles)...";
+            app.status = trf("Resolving names and covers ({} of {} titles)...",
+                             std::to_string(playable.size()),
+                             std::to_string(games.size()));
             // Only the playable ones: the full catalog would be ~130 MB of
             // store metadata. The rest resolve lazily as search surfaces them.
+            // fetch_details() brings names and covers along with the Browse
+            // metadata; fetch_names() only picks up what it did not resolve.
+            fetch_details(http, playable);
             fetch_names(http, playable);
             // Playable first, alphabetically -- that block is the library
             // grid. Catalog-only titles follow, ordered by id, and are only
@@ -793,6 +878,7 @@ void switch_account(App& app, const std::string& id) {
     if (app.names) app.names->reset();  // lookups belong to the old account
     app.favorites = load_id_list("favorites.json");
     app.history = load_id_list("history.json");
+    app.browse = load_browse_state();
     app.gamertag.clear();
     app.cursor = app.console_cursor = 0;
     app.tab = LibraryTab::All;
@@ -837,6 +923,8 @@ void apply_filter(App& app) {
 
     if (app.tab == LibraryTab::Consoles) {
         return;  // the Consoles tab lists consoles, not games
+    } else if (app.tab == LibraryTab::Browse) {
+        app.visible = browse_games(app.games, app.browse, needle);
     } else if (app.tab == LibraryTab::History) {
         for (const std::string& id : app.history) {
             int i = find_game(app, id);
@@ -865,18 +953,21 @@ void apply_filter(App& app) {
         if (app.games[i].playable()) ++app.playable_visible;
 }
 
-std::string keyboard_input(const std::string& initial) {
+std::string keyboard_input(const std::string& initial,
+                           const char* guide = "Search your library") {
 #ifdef __SWITCH__
     SwkbdConfig keyboard;
     char buffer[256] = {};
     if (R_FAILED(swkbdCreate(&keyboard, 0))) return initial;
     swkbdConfigMakePresetDefault(&keyboard);
-    swkbdConfigSetGuideText(&keyboard, "Search your library");
+    swkbdConfigSetGuideText(&keyboard, tr(guide));
     swkbdConfigSetInitialText(&keyboard, initial.c_str());
     Result rc = swkbdShow(&keyboard, buffer, sizeof(buffer));
     swkbdClose(&keyboard);
     return R_SUCCEEDED(rc) ? std::string(buffer) : initial;
 #else
+    (void)guide;
+    if (!initial.empty() && initial[0] == '#') return "#8B5CF6";
     return initial.empty() ? "halo" : "";  // desktop stub for testing
 #endif
 }
@@ -906,7 +997,7 @@ void draw_chip(App& app, const std::string& key, int x, int y, bool primary) {
     app.gfx.fill(box, primary ? gfx::kAccent : gfx::kChip);
     if (!primary) app.gfx.frame(box, gfx::kChipEdge, 2);
     app.gfx.text_centered(key, box.x + box.w / 2, y + 4, gfx::FontSize::Small,
-                          primary ? gfx::kText : gfx::kText);
+                          primary ? gfx::kOnAccent : gfx::kText);
 }
 
 // Right-aligned hint row. with_bar draws the footer band behind it; screens
@@ -920,13 +1011,14 @@ void draw_hints(App& app, const std::vector<Hint>& hints,
     app.hint_hits.clear();
     int x = gfx::kWidth - kMargin;
     for (auto it = hints.rbegin(); it != hints.rend(); ++it) {
-        int lw = app.gfx.text_width(it->label, gfx::FontSize::Small);
+        const std::string label = tr(it->label);
+        int lw = app.gfx.text_width(label, gfx::FontSize::Small);
         int cw = chip_width(app, it->key);
         x -= cw + 12 + lw;
         app.hint_hits.push_back({{x, kFooterY, cw + 12 + lw, kFooterH}, it->key});
         int cy = kFooterY + (kFooterH - 40) / 2;
         draw_chip(app, it->key, x, cy, it->primary);
-        app.gfx.text(it->label, x + cw + 12, cy + 4, gfx::FontSize::Small,
+        app.gfx.text(label, x + cw + 12, cy + 4, gfx::FontSize::Small,
                      it->primary ? gfx::kText : gfx::kTextDim);
         x -= 32;
     }
@@ -942,12 +1034,11 @@ void draw_focus_frames(App& app, const SDL_Rect& r) {
                   {gfx::kFocus.r, gfx::kFocus.g, gfx::kFocus.b, 38}, 8);
 }
 
-// Header: 44x44 accent square with "nx" + wordmark, top-left inside margins.
+// Header: 44x44 accent square with the logo + wordmark, top-left inside margins.
 void draw_header(App& app) {
     SDL_Rect logo = {kMargin, 48, 44, 44};
     app.gfx.fill(logo, gfx::kAccent);
-    app.gfx.text_centered("nx", logo.x + 22, logo.y + 6, gfx::FontSize::Small,
-                          gfx::kText);
+    app.gfx.logo_mark(logo, gfx::kOnAccent);
     app.gfx.text("green-nx", logo.x + 64, logo.y + 4, gfx::FontSize::Note,
                  gfx::kText);
 }
@@ -988,25 +1079,21 @@ void draw_cover_fallback(App& app, const Game& game, const SDL_Rect& rect,
 
 void draw_splash(App& app) {
     Uint32 elapsed = SDL_GetTicks() - app.scene_started;
-    int logo_w = static_cast<int>(120 * std::min(elapsed / 300.0f, 1.0f));
-    int word_w = app.gfx.text_width("green-nx", gfx::FontSize::Huge);
-    int row_w = 120 + 36 + word_w;
-    int x0 = (gfx::kWidth - row_w) / 2;
-    if (logo_w > 0) {
-        app.gfx.fill({x0, 400, logo_w, 120}, gfx::kAccent);
-        if (logo_w == 120)
-            app.gfx.text_centered("nx", x0 + 60, 428, gfx::FontSize::Title,
-                                  gfx::kText);
-    }
+    // The logo fades in as it rises into place, then the name under it.
+    float in = std::min(elapsed / 300.0f, 1.0f);
+    app.gfx.logo({gfx::kWidth / 2 - 110,
+                  252 + static_cast<int>(24 * (1.0f - in) * (1.0f - in)), 220,
+                  220},
+                 static_cast<Uint8>(255 * in));
     if (elapsed > 300) {
-        app.gfx.text("green-nx", x0 + 156, 408, gfx::FontSize::Huge,
-                     gfx::kText);
-        app.gfx.text_centered("Xbox Cloud Gaming for Nintendo Switch",
-                              gfx::kWidth / 2, 548, gfx::FontSize::Note,
+        app.gfx.text_centered("green-nx", gfx::kWidth / 2, 500,
+                              gfx::FontSize::Huge, gfx::kText);
+        app.gfx.text_centered(tr("Xbox Cloud Gaming for Nintendo Switch"),
+                              gfx::kWidth / 2, 632, gfx::FontSize::Note,
                               gfx::kTextDim);
     }
     // The bar IS the boot indicator: no spinner (card 1b).
-    SDL_Rect track = {gfx::kWidth / 2 - 180, 648, 360, 6};
+    SDL_Rect track = {gfx::kWidth / 2 - 180, 728, 360, 6};
     app.gfx.fill(track, gfx::kChip);
     int progress = static_cast<int>(360 * std::min(elapsed / 1200.0f, 1.0f));
     app.gfx.fill({track.x, track.y, progress, 6}, gfx::kFocus);
@@ -1040,7 +1127,7 @@ int draw_spaced_code(App& app, const std::string& group, int x, int y) {
 
 void draw_signin(App& app) {
     draw_header(app);
-    app.gfx.text_centered("Sign in with Microsoft", gfx::kWidth / 2, 170,
+    app.gfx.text_centered(tr("Sign in with Microsoft"), gfx::kWidth / 2, 170,
                           gfx::FontSize::Title, gfx::kText);
     if (app.device_code.user_code.empty()) {
         app.gfx.spinner(gfx::kWidth / 2, 480, SDL_GetTicks());
@@ -1051,12 +1138,12 @@ void draw_signin(App& app) {
     // Step 1: box + text + URL chip, centered as one row.
     const std::string& uri = app.device_code.verification_uri;
     int uri_w = app.gfx.text_width(uri, gfx::FontSize::Body) + 56;
-    int t1_w = app.gfx.text_width("On your phone or computer, open",
+    int t1_w = app.gfx.text_width(tr("On your phone or computer, open"),
                                   gfx::FontSize::Note);
     int row1_w = 44 + 24 + t1_w + 24 + uri_w;
     int x = (gfx::kWidth - row1_w) / 2;
     draw_step_box(app, "1", x, 300);
-    app.gfx.text("On your phone or computer, open", x + 68, 306,
+    app.gfx.text(tr("On your phone or computer, open"), x + 68, 306,
                  gfx::FontSize::Note, gfx::kTextDim);
     SDL_Rect uri_box = {x + 68 + t1_w + 24, 292, uri_w, 62};
     app.gfx.fill(uri_box, gfx::kSurface);
@@ -1064,10 +1151,10 @@ void draw_signin(App& app) {
                           gfx::FontSize::Body, gfx::kFocus);
 
     // Step 2.
-    int t2_w = app.gfx.text_width("and enter this code", gfx::FontSize::Note);
+    int t2_w = app.gfx.text_width(tr("and enter this code"), gfx::FontSize::Note);
     x = (gfx::kWidth - (44 + 24 + t2_w)) / 2;
     draw_step_box(app, "2", x, 392);
-    app.gfx.text("and enter this code", x + 68, 398, gfx::FontSize::Note,
+    app.gfx.text(tr("and enter this code"), x + 68, 398, gfx::FontSize::Note,
                  gfx::kTextDim);
 
     // The code, split 4+4 (or at the dash) to avoid read errors.
@@ -1106,14 +1193,14 @@ void draw_signin(App& app) {
         SDL_Rect qr = {box.x + box.w + kQrGap, box.y + (box.h - kQrSide) / 2,
                        kQrSide, kQrSide};
         draw_qr(app.gfx, app.device_code.verification_uri_complete, qr);
-        app.gfx.text_centered("Or scan this with your phone",
+        app.gfx.text_centered(tr("Or scan this with your phone"),
                               qr.x + kQrSide / 2, qr.y + kQrSide + 14,
                               gfx::FontSize::Small, gfx::kTextDim);
     }
 
     // Below the QR caption, not beside it: at 1080p the two would touch.
     app.gfx.spinner(gfx::kWidth / 2 - 140, 798, SDL_GetTicks());
-    app.gfx.text("Waiting for you to sign in…", gfx::kWidth / 2 - 90, 790,
+    app.gfx.text(tr("Waiting for you to sign in…"), gfx::kWidth / 2 - 90, 790,
                  gfx::FontSize::Small, gfx::kTextDim);
     draw_hints(app, {{"ZL", "Settings · region bypass"}, {"B", "Exit"}});
 }
@@ -1129,8 +1216,8 @@ constexpr int kGridX = 170;
 constexpr int kGridY = 220;
 constexpr int kRowsVisible = 2;
 
-const char* kTabNames[kTabCount] = {"All games", "Favorites", "History",
-                                    "Consoles"};
+const char* kTabNames[kTabCount] = {"All games", "Browse", "Favorites",
+                                    "History", "Consoles"};
 
 const char* kQualityLabels[3] = {"720p", "1080p", "1080p high bitrate"};
 const char* kMappingLabels[2] = {"Positional (Switch A = Xbox B)",
@@ -1155,10 +1242,14 @@ const HomeConsole& selected_console(const App& app) {
         app.console_cursor, 0, static_cast<int>(app.consoles.size()) - 1)];
 }
 
+std::string power_label(const HomeConsole& console) {
+    return trc("power", console.power_state);
+}
+
 std::string console_label(const App& app) {
-    if (app.consoles.empty()) return "Your Xbox";
+    if (app.consoles.empty()) return tr("Your Xbox");
     const HomeConsole& console = selected_console(app);
-    return console.name.empty() ? "Your Xbox" : console.name;
+    return console.name.empty() ? tr("Your Xbox") : console.name;
 }
 
 // Start the stream against the chosen target. launch_game must already be
@@ -1183,16 +1274,20 @@ void launch_stream(App& app, bool home) {
 #endif
 }
 
-// Skeleton shades: each card one step darker, hinting at content loading in.
-const gfx::Color kSkeleton[6] = {{22, 27, 36}, {20, 24, 33}, {18, 21, 29},
-                                 {16, 19, 25}, {14, 17, 22}, {13, 15, 20}};
-
 void draw_loading(App& app) {
     draw_header(app);
     app.gfx.fill({kGridX, 124, 220, 38}, gfx::kSurface);
-    for (int i = 0; i < 6; ++i)
+    // Skeleton: each card one step closer to the background, hinting at
+    // content loading in.
+    for (int i = 0; i < 6; ++i) {
+        auto fade = [i](Uint8 from, Uint8 to) {
+            return static_cast<Uint8>(from + (to - from) * i / 7);
+        };
         app.gfx.fill({kGridX + i * (kCardW + kGapX), kGridY, kCardW, kCardH},
-                     kSkeleton[i]);
+                     {fade(gfx::kSurface.r, gfx::kBg.r),
+                      fade(gfx::kSurface.g, gfx::kBg.g),
+                      fade(gfx::kSurface.b, gfx::kBg.b)});
+    }
     app.gfx.spinner(gfx::kWidth / 2, 700, SDL_GetTicks());
     app.gfx.text_centered(app.status, gfx::kWidth / 2, 744,
                           gfx::FontSize::Note, gfx::kTextDim);
@@ -1202,9 +1297,9 @@ void draw_loading(App& app) {
 // answer is not the obvious one: either the account cannot launch it, or it
 // launches ad-supported rather than from the library proper.
 const char* availability_badge(const Game& game) {
-    if (game.ad_supported) return "Free · ads";
+    if (game.ad_supported) return tr("Free · ads");
     if (game.subscription) return "Game Pass";
-    return "Unavailable";
+    return tr("Unavailable");
 }
 
 // The same answer with room to breathe, for the detail screen's meta chips.
@@ -1212,22 +1307,22 @@ const char* availability_badge(const Game& game) {
 std::vector<std::pair<std::string, gfx::Color>> availability_chips(
     const Game& game) {
     std::vector<std::pair<std::string, gfx::Color>> chips;
-    if (game.owned) chips.push_back({"You own it", gfx::kFocus});
+    if (game.owned) chips.push_back({tr("You own it"), gfx::kFocus});
     if (game.in_subscription)
-        chips.push_back({"In your Game Pass", gfx::kFocus});
+        chips.push_back({tr("In your Game Pass"), gfx::kFocus});
     else if (game.subscription && !game.needs_ad_offering())
         // A title you can already stream free with ads is not "missing" a
         // subscription; leading with what it needs would just be wrong.
-        chips.push_back({"Needs Game Pass", gfx::kWarn});
+        chips.push_back({tr("Needs Game Pass"), gfx::kWarn});
     // The session cap that comes with ad-supported play is spelled out in the
     // footnote instead: chips share one row with quality and favorite, and a
     // title can be owned, in the catalog and ad-supported all at once.
     if (game.ad_supported)
-        chips.push_back({game.needs_ad_offering() ? "Free with ads"
-                                                  : "Ad-supported",
+        chips.push_back({game.needs_ad_offering() ? tr("Free with ads")
+                                                  : tr("Ad-supported"),
                          gfx::kWarn});
     if (chips.empty())
-        chips.push_back({"Not available to this account", gfx::kError});
+        chips.push_back({tr("Not available to this account"), gfx::kError});
     return chips;
 }
 
@@ -1286,8 +1381,11 @@ void draw_card(App& app, const Game& game, const SDL_Rect& card,
 // Empty-state pattern (card 1l): big glyph box + title + instruction with
 // the relevant button chip embedded in the line.
 void draw_empty_state(App& app, const std::string& glyph, gfx::Color glyph_col,
-                      const std::string& title, const std::string& pre,
-                      const char* chip_key, const std::string& post) {
+                      const std::string& title_text,
+                      const std::string& pre_text, const char* chip_key,
+                      const std::string& post_text) {
+    const std::string title = tr(title_text), pre = tr(pre_text),
+                      post = tr(post_text);
     if (!glyph.empty()) {
         SDL_Rect box = {gfx::kWidth / 2 - 60, 380, 120, 120};
         app.gfx.fill(box, gfx::kSurface);
@@ -1309,7 +1407,243 @@ void draw_empty_state(App& app, const std::string& glyph, gfx::Color glyph_col,
     app.gfx.text(post, x, 616, gfx::FontSize::Note, gfx::kTextDim);
 }
 
-void draw_library(App& app) {
+// Cut a line to the pixels available, never inside a UTF-8 character.
+std::string fit_text(App& app, std::string text, gfx::FontSize size,
+                     int max_width) {
+    if (app.gfx.text_width(text, size) <= max_width) return text;
+    while (!text.empty() &&
+           app.gfx.text_width(text + "…", size) > max_width) {
+        while (text.size() > 1 &&
+               (static_cast<unsigned char>(text.back()) & 0xC0) == 0x80)
+            text.pop_back();
+        text.pop_back();
+    }
+    return text + "…";
+}
+
+// ---- the library in a style (skin.hpp) ---------------------------------------
+
+// What the library lists: the count on its top line.
+std::string library_counter(App& app);
+
+int battery_percent() {
+#ifdef __SWITCH__
+    static bool ready = R_SUCCEEDED(psmInitialize());
+    static Uint32 next = 0;
+    static int percent = -1;
+    if (ready && static_cast<Sint32>(SDL_GetTicks() - next) >= 0) {
+        next = SDL_GetTicks() + 15000;
+        u32 charge = 0;
+        percent = R_SUCCEEDED(psmGetBatteryChargePercentage(&charge))
+                      ? static_cast<int>(charge)
+                      : -1;
+    }
+    return percent;
+#else
+    return 76;  // desktop stub for testing
+#endif
+}
+
+// The store serves any size asked for; two of each are enough for a game
+// drawn as a thumbnail and as a case, and keep the thumbnails sharp.
+const Covers::Image* game_poster(App& app, const Game& game, float height) {
+    const std::string& url = game.box_art_url;
+    const size_t query = url.rfind("?h=300");
+    if (height > 380 && query != std::string::npos) {
+        const Covers::Image* big = app.covers->picture(
+            game.title_id + ".big", url.substr(0, query) + "?h=720");
+        return big ? big : app.covers->ready(game.title_id);
+    }
+    return app.covers->picture(game.title_id, url);
+}
+
+const Covers::Image* game_icon(App& app, const Game& game, float height) {
+    if (game.tile_url.empty()) return game_poster(app, game, height);
+    if (height > 240) {
+        const Covers::Image* big = app.covers->picture(
+            game.title_id + ".tile480", game.tile_url + "?w=480");
+        return big ? big : app.covers->ready(game.title_id + ".tile200");
+    }
+    return app.covers->picture(game.title_id + ".tile200",
+                               game.tile_url + "?w=200");
+}
+
+// The selected game's wide picture, once the cursor has rested on it: they
+// are ten times the size of a cover.
+const Covers::Image* game_hero(App& app, const Game& game) {
+    if (game.hero_url.empty()) return nullptr;
+    const std::string key = game.title_id + ".hero";
+    if (app.hero_id != game.title_id) {
+        app.hero_id = game.title_id;
+        app.hero_since = SDL_GetTicks();
+    }
+    if (SDL_GetTicks() - app.hero_since < 250) return app.covers->ready(key);
+    return app.covers->picture(key, game.hero_url + "?w=1280", true);
+}
+
+std::string game_tag_list(const Game& game, char group, size_t most) {
+    std::string list;
+    for (const std::string& tag : game.tags) {
+        if (tag[0] != group || most == 0) continue;
+        --most;
+        list += (list.empty() ? "" : ", ") + filter_label(tag);
+    }
+    return list;
+}
+
+// What a style can write about a game. The names are the ones the styles use
+// (they were made for a loader of installed games): what stands behind each
+// is the nearest thing a cloud game has.
+std::string game_fact(App& app, const Game& game, const std::string& field) {
+    auto dated = [](const char* what, const std::string& iso) {
+        std::string date = pretty_date(iso);
+        return date.empty() ? date : tr(what) + date;
+    };
+    if (field == "title") return game.name.empty() ? game.title_id : game.name;
+    if (field == "publisher") return game.publisher;
+    if (field == "file") return game.title_id;  // its pictures, on the card
+    if (field == "kind") return game_tag_list(game, 'g', 2);
+    if (field == "version") return dated("Released ", game.released);
+    if (field == "size") return dated("Added ", game.added);
+    if (field == "id") return game_tag_list(game, 'm', 2);
+    if (field == "start")
+        return leaving_soon(game) ? dated("Leaves ", game.leaving) : "";
+    if (field == "slot") {
+        if (game.owned) return tr("You own it");
+        if (game.in_subscription) return "Game Pass";
+        return game.ad_playable ? tr("Free with ads") : "";
+    }
+    if (field == "error")
+        return game.playable()     ? ""
+               : game.subscription ? tr("Needs Game Pass")
+                                   : tr("Not available to this account");
+    if (field == "source")
+        return std::string("xCloud ") + tr(kQualityLabels[app.settings.quality]);
+    if (field == "line") {
+        std::string line;
+        for (const char* part : {"publisher", "kind", "slot", "error"}) {
+            std::string text = game_fact(app, game, part);
+            if (!text.empty()) line += (line.empty() ? "" : "  ·  ") + text;
+        }
+        return line;
+    }
+    return "";
+}
+
+SwitchFrontend::Ui::u32 skin_color(gfx::Color c) {
+    return SwitchFrontend::Ui::MakeColor(c.r, c.g, c.b, c.a);
+}
+
+void draw_skin(App& app, float dt) {
+    SkinView view;
+    int tabs = app.consoles.empty() ? kTabCount - 1 : kTabCount;
+    for (int t = 0; t < tabs; ++t) view.tabs.push_back(tr(kTabNames[t]));
+    view.tab = static_cast<int>(app.tab);
+    view.battery = battery_percent();
+    view.spin = app.spin;
+    view.key = std::to_string(view.tab) + "/" + app.query;
+
+    if (app.tab == LibraryTab::Consoles) {
+        view.count = static_cast<int>(app.consoles.size());
+        view.selected = app.console_cursor;
+        view.key += "/" + std::to_string(view.count);
+        view.item = [&app](int index, float, float) {
+            const HomeConsole& console = app.consoles[index];
+            SwitchFrontend::Ui::ShelfItem item;
+            item.title = console.name.empty() ? tr("Your Xbox") : console.name;
+            item.publisher = console.console_type;
+            item.color = skin_color(gfx::palette.accent);
+            item.back_text = {tr("Remote play over your network"),
+                              trf("Power: {}", power_label(console))};
+            return item;
+        };
+        view.fact = [&app](int index, const std::string& field) {
+            const HomeConsole& console = app.consoles[index];
+            if (field == "title")
+                return console.name.empty() ? std::string(tr("Your Xbox"))
+                                            : console.name;
+            if (field == "publisher") return console.console_type;
+            if (field == "kind" || field == "source")
+                return std::string(tr("Remote play"));
+            if (field == "slot") return power_label(console);
+            if (field == "line")
+                return console.console_type + "  ·  " + power_label(console) +
+                       "  ·  " + tr("local network");
+            return std::string();
+        };
+    } else {
+        view.count = static_cast<int>(app.visible.size());
+        view.selected = app.cursor;
+        view.counter = library_counter(app);
+        view.key += "/" + std::to_string(static_cast<int>(app.browse.sort)) +
+                    "/" + std::to_string(app.browse.tags.size()) + "/" +
+                    std::to_string(view.count);
+        if (app.tab == LibraryTab::Browse) {
+            view.empty_title = tr("No games match");
+            view.empty_text = tr("Press - to change the filters");
+        } else if (!app.query.empty()) {
+            view.empty_title =
+                trf("\"{}\" isn't on Xbox Cloud Gaming", app.query);
+            view.empty_text = tr("Press Y to search again");
+        } else if (app.tab == LibraryTab::Favorites) {
+            view.empty_title = tr("No favorites yet");
+            view.empty_text = tr("Press X on any game to pin it here");
+        } else if (app.tab == LibraryTab::History) {
+            view.empty_title = tr("Nothing played yet");
+            view.empty_text = tr("Games you launch appear here");
+        } else {
+            view.empty_title = tr("No games available for this account");
+            view.empty_text = tr("Press ZR to refresh your library");
+        }
+        if (view.count > 0 && app.skin.wants_hero())
+            view.hero = game_hero(app, app.games[app.visible[app.cursor]]);
+        view.item = [&app](int index, float cover, float icon) {
+            const Game& game = app.games[app.visible[index]];
+            if (game.name.empty()) app.names->request(game);
+            SwitchFrontend::Ui::ShelfItem item;
+            item.title = game.name.empty() ? game.title_id : game.name;
+            item.publisher = game.publisher;
+            if (icon > 0) item.icon = game_icon(app, game, icon);
+            if (cover > 0) item.cover = game_poster(app, game, cover);
+            item.color = skin_color(cover_hue(game.title_id));
+            item.dimmed = !game.playable();
+            item.star = is_favorite(app, game.title_id);
+            for (const char* field :
+                 {"kind", "slot", "error", "size", "version", "start", "id"}) {
+                std::string text = game_fact(app, game, field);
+                if (!text.empty()) item.back_text.push_back(std::move(text));
+            }
+            return item;
+        };
+        view.fact = [&app](int index, const std::string& field) {
+            return game_fact(app, app.games[app.visible[index]], field);
+        };
+    }
+    app.skin.draw(app.gfx, view, dt);
+    app.hint_hits.clear();  // its buttons are the style's own
+}
+
+std::string library_counter(App& app) {
+    std::string info;
+    if (app.tab == LibraryTab::Browse) {
+        // Filters first: on a narrow line they are what must not be cut off.
+        int picks = static_cast<int>(app.browse.tags.size());
+        if (picks > 0)
+            info = trn("filter", "filters", picks) + "  ·  ";
+        info += tr(kSortLabels[static_cast<int>(app.browse.sort)]);
+        if (!app.query.empty()) info += "  ·  \"" + app.query + "\"";
+    } else if (!app.query.empty()) {
+        int extra = static_cast<int>(app.visible.size()) - app.playable_visible;
+        if (extra > 0)
+            info = trf("{} in catalog", std::to_string(extra)) + "  ·  ";
+        info += "\"" + app.query + "\"";
+    }
+    return info;
+}
+
+void draw_library(App& app, float dt) {
+    if (!app.skin.classic()) return draw_skin(app, dt);
+
     // Row 1: identity (logo left, gamertag + source chip right). The source
     // chip only exists when a console is linked (card 1e visibility rule).
     draw_header(app);
@@ -1325,7 +1659,7 @@ void draw_library(App& app) {
             app.settings.source == 2
                 ? console_label(app)
                 : std::string("xCloud · ") +
-                      kQualityLabels[app.settings.quality];
+                      tr(kQualityLabels[app.settings.quality]);
         int lw = app.gfx.text_width(label, gfx::FontSize::Small);
         SDL_Rect chip = {right - (lw + 64), 48, lw + 64, 44};
         app.gfx.fill(chip, gfx::kSurface);
@@ -1347,18 +1681,18 @@ void draw_library(App& app) {
             if (!focused) app.gfx.frame(icon, gfx::kChipEdge, 2);
             app.gfx.text_centered("⌂", icon.x + 36, icon.y + 14,
                                   gfx::FontSize::Body,
-                                  focused ? gfx::kText : gfx::kTextDim);
-            app.gfx.text(console.name.empty() ? "Your Xbox" : console.name,
+                                  focused ? gfx::kOnAccent : gfx::kTextDim);
+            app.gfx.text(console.name.empty() ? tr("Your Xbox") : console.name,
                          card.x + 48, card.y + 164, gfx::FontSize::Body,
                          gfx::kText);
-            app.gfx.text("Remote play from", card.x + 48, card.y + 220,
+            app.gfx.text(tr("Remote play from"), card.x + 48, card.y + 220,
                          gfx::FontSize::Note, gfx::kTextDim);
             app.gfx.text(console.console_type, card.x + 48, card.y + 260,
                          gfx::FontSize::Note, gfx::kTextDim);
             bool on = console.power_state == "On";
             app.gfx.fill({card.x + 48, card.y + 322, 12, 12},
                          on ? gfx::kFocus : gfx::kWarn);
-            app.gfx.text(console.power_state + " · local network",
+            app.gfx.text(power_label(console) + " · " + tr("local network"),
                          card.x + 72, card.y + 312, gfx::FontSize::Small,
                          gfx::kTextDim);
             if (focused) draw_focus_frames(app, card);
@@ -1370,10 +1704,10 @@ void draw_library(App& app) {
     int tx = kGridX;
     draw_chip(app, "L", tx, 128, false);
     tx += chip_width(app, "L") + 44;
-    int tabs = app.consoles.empty() ? 3 : kTabCount;
+    int tabs = app.consoles.empty() ? kTabCount - 1 : kTabCount;
     for (int t = 0; t < tabs; ++t) {
         bool active = static_cast<int>(app.tab) == t;
-        int w = app.gfx.text(kTabNames[t], tx, 124, gfx::FontSize::Body,
+        int w = app.gfx.text(tr(kTabNames[t]), tx, 124, gfx::FontSize::Body,
                              active ? gfx::kText : gfx::kFaint);
         if (active) app.gfx.fill({tx, 176, w, 5}, gfx::kAccent);
         tx += w + 44;
@@ -1382,8 +1716,7 @@ void draw_library(App& app) {
 
     if (app.tab == LibraryTab::Consoles) {
         std::string info =
-            std::to_string(app.consoles.size()) +
-            (app.consoles.size() == 1 ? " console" : " consoles");
+            trn("console", "consoles", static_cast<int>(app.consoles.size()));
         app.gfx.text(info,
                      gfx::kWidth - kGridX -
                          app.gfx.text_width(info, gfx::FontSize::Small),
@@ -1397,26 +1730,41 @@ void draw_library(App& app) {
         return;
     }
 
-    std::string info = std::to_string(app.visible.size()) + " games";
-    if (!app.query.empty()) {
+    std::string info =
+        trn("game", "games", static_cast<int>(app.visible.size()));
+    if (app.tab == LibraryTab::Browse) {
+        // Filters first: on a narrow line they are what must not be cut off.
+        int picks = static_cast<int>(app.browse.tags.size());
+        if (picks > 0)
+            info += "  ·  " + trn("filter", "filters", picks);
+        info += std::string("  ·  ") +
+                tr(kSortLabels[static_cast<int>(app.browse.sort)]);
+        if (!app.query.empty()) info += "  ·  \"" + app.query + "\"";
+    } else if (!app.query.empty()) {
         // With a query the count mixes the library with the wider catalog;
         // spell the split out instead of implying they are all playable.
         int extra = static_cast<int>(app.visible.size()) - app.playable_visible;
-        info = std::to_string(app.playable_visible) + " playable";
-        if (extra > 0) info += "  ·  " + std::to_string(extra) + " in catalog";
+        info = trf("{} playable", std::to_string(app.playable_visible));
+        if (extra > 0)
+            info += "  ·  " + trf("{} in catalog", std::to_string(extra));
         info += "  ·  \"" + app.query + "\"";
     }
+    info = fit_text(app, info, gfx::FontSize::Small,
+                    gfx::kWidth - kGridX - (tx + chip_width(app, "R") + 32));
     app.gfx.text(info,
                  gfx::kWidth - kGridX -
                      app.gfx.text_width(info, gfx::FontSize::Small),
                  138, gfx::FontSize::Small, gfx::kFaint);
 
     if (app.visible.empty()) {
-        if (!app.query.empty())
+        if (app.tab == LibraryTab::Browse)
+            draw_empty_state(app, "", gfx::kText, "No games match",
+                             "Press", "-", "to change the filters");
+        else if (!app.query.empty())
             // Searching the whole catalog turns "nothing found" into a real
             // answer: the title is not on xCloud at all (#41).
             draw_empty_state(app, "", gfx::kText,
-                             "\"" + app.query + "\" isn't on Xbox Cloud Gaming",
+                             trf("\"{}\" isn't on Xbox Cloud Gaming", app.query),
                              "Not with Game Pass or as a game you own · press",
                              "Y", "to search again");
         else if (app.tab == LibraryTab::Favorites)
@@ -1456,12 +1804,202 @@ void draw_library(App& app) {
         draw_card(app, app.games[app.visible[app.cursor]], card, true);
     }
 
-    draw_hints(app, {{"A", "Details", true},
-                     {"X", "Favorite"},
-                     {"Y", "Search"},
-                     {"ZR", "Refresh"},
-                     {"ZL", "Settings"},
-                     {"+", "Exit"}});
+    std::vector<Hint> hints = {{"A", "Details", true},
+                               {"X", "Favorite"},
+                               {"Y", "Search"},
+                               {"ZR", "Refresh"},
+                               {"ZL", "Settings"},
+                               {"+", "Exit"}};
+    if (app.tab == LibraryTab::Browse)
+        hints.insert(hints.begin() + 1, {"-", "Sort & filter"});
+    draw_hints(app, hints);
+}
+
+// ---- Sort & filter panel (Browse tab) --------------------------------------
+// Two columns: the groups on the left (sort order first), the highlighted
+// group's options on the right. Picks apply as they are made.
+constexpr int kFilterY = 160;
+constexpr int kFilterPitch = 66;
+constexpr int kFilterRowH = 60;
+constexpr int kFilterRows = 12;  // rows on screen per column
+constexpr int kFilterGroupX = kMargin;
+constexpr int kFilterGroupW = 600;
+constexpr int kFilterOptionX = kFilterGroupX + kFilterGroupW + 40;
+constexpr int kFilterOptionW = gfx::kWidth - kMargin - kFilterOptionX;
+
+int filter_option_count(const App& app) {
+    return app.filter_row == 0
+               ? kSortOrders
+               : static_cast<int>(
+                     app.filter_groups[app.filter_row - 1].options.size());
+}
+
+// Scroll just enough to keep the option cursor on screen, so a list being
+// tapped does not move under the finger.
+void scroll_filter_options(App& app) {
+    app.filter_scroll =
+        std::clamp(app.filter_scroll, app.filter_option - kFilterRows + 1,
+                   app.filter_option);
+    app.filter_scroll =
+        std::clamp(app.filter_scroll, 0,
+                   std::max(0, filter_option_count(app) - kFilterRows));
+}
+
+// Re-run the filter and refresh the per-option counts after any change.
+void refresh_filters(App& app) {
+    apply_filter(app);
+    app.filter_groups =
+        build_filter_groups(app.games, app.browse, search_key(app.query));
+    app.filter_row = std::clamp(app.filter_row, 0,
+                                static_cast<int>(app.filter_groups.size()));
+    app.filter_option =
+        std::clamp(app.filter_option, 0, filter_option_count(app) - 1);
+    scroll_filter_options(app);
+}
+
+// Highlight a group; its first pick (or the top) becomes the option cursor.
+void select_filter_row(App& app, int row) {
+    app.filter_row = row;
+    app.filter_option = app.filter_scroll = 0;
+    if (row == 0) {
+        app.filter_option = static_cast<int>(app.browse.sort);
+    } else {
+        const auto& options = app.filter_groups[row - 1].options;
+        for (int i = static_cast<int>(options.size()) - 1; i >= 0; --i)
+            if (app.browse.selected(options[i].tag)) app.filter_option = i;
+    }
+    scroll_filter_options(app);
+}
+
+void open_filters(App& app) {
+    app.filter_in_options = false;
+    refresh_filters(app);
+    select_filter_row(app, app.filter_row);
+    app.scene = Scene::Filters;
+}
+
+void close_filters(App& app) {
+    save_browse_state(app.browse);
+    app.scene = Scene::Library;
+}
+
+void activate_filter_option(App& app) {
+    if (app.filter_row == 0)
+        app.browse.sort = static_cast<SortOrder>(app.filter_option);
+    else
+        app.browse.toggle(app.filter_groups[app.filter_row - 1]
+                              .options[app.filter_option].tag);
+    app.cursor = 0;
+    refresh_filters(app);
+}
+
+void draw_filters(App& app) {
+    app.gfx.text(tr("Sort & filter"), kMargin, 48, gfx::FontSize::Title,
+                 gfx::kText);
+    std::string total =
+        trn("game", "games", static_cast<int>(app.visible.size()));
+    if (!app.query.empty()) total += "  ·  \"" + app.query + "\"";
+    total = fit_text(app, total, gfx::FontSize::Body, 900);
+    app.gfx.text(total,
+                 gfx::kWidth - kMargin -
+                     app.gfx.text_width(total, gfx::FontSize::Body),
+                 60, gfx::FontSize::Body, gfx::kTextDim);
+
+    auto draw_row = [&app](const SDL_Rect& row, bool current, bool focused) {
+        app.gfx.fill(row, current ? gfx::kSurfaceHi : gfx::kSurface);
+        if (focused) {
+            app.gfx.fill({row.x, row.y, 10, row.h}, gfx::kFocus);
+            app.gfx.frame(row, gfx::kFocus, 4);
+        }
+    };
+
+    // Left: every group with what is picked in it.
+    for (int i = 0; i <= static_cast<int>(app.filter_groups.size()); ++i) {
+        SDL_Rect row = {kFilterGroupX, kFilterY + i * kFilterPitch,
+                        kFilterGroupW, kFilterRowH};
+        bool current = i == app.filter_row;
+        draw_row(row, current, current && !app.filter_in_options);
+        std::string title = tr("Sort by"), value;
+        if (i == 0) {
+            value = tr(kSortLabels[static_cast<int>(app.browse.sort)]);
+        } else {
+            const FilterGroup& group = app.filter_groups[i - 1];
+            title = tr(group.title);
+            int picks = app.browse.selected_in(group.prefix);
+            for (const FilterOption& option : group.options)
+                if (picks == 1 && app.browse.selected(option.tag))
+                    value = option.label;
+            if (picks > 1) value = trf("{} selected", std::to_string(picks));
+        }
+        app.gfx.text(title, row.x + 32, row.y + 12, gfx::FontSize::Note,
+                     gfx::kText);
+        value = fit_text(app, value, gfx::FontSize::Small,
+                         row.w - 32 - 24 - 24 -
+                             app.gfx.text_width(title, gfx::FontSize::Note));
+        app.gfx.text(value,
+                     row.x + row.w - 24 -
+                         app.gfx.text_width(value, gfx::FontSize::Small),
+                     row.y + 16, gfx::FontSize::Small, gfx::kFocus);
+    }
+
+    // Right: the highlighted group's options.
+    int count = filter_option_count(app);
+    int first = app.filter_scroll;
+    for (int i = first; i < std::min(count, first + kFilterRows); ++i) {
+        SDL_Rect row = {kFilterOptionX, kFilterY + (i - first) * kFilterPitch,
+                        kFilterOptionW, kFilterRowH};
+        bool focused = app.filter_in_options && i == app.filter_option;
+        draw_row(row, focused, focused);
+
+        bool picked = app.filter_row == 0 &&
+                      i == static_cast<int>(app.browse.sort);
+        std::string label, matches;
+        bool dead = false;  // ticking it would leave nothing to show
+        if (app.filter_row == 0) {
+            label = tr(kSortLabels[i]);
+        } else {
+            const FilterOption& option =
+                app.filter_groups[app.filter_row - 1].options[i];
+            picked = app.browse.selected(option.tag);
+            label = option.label;
+            matches = std::to_string(option.count);
+            dead = option.count == 0 && !picked;
+        }
+        SDL_Rect box = {row.x + 32, row.y + 16, 28, 28};
+        app.gfx.fill(box, gfx::kChip);
+        app.gfx.frame(box, picked ? gfx::kFocus : gfx::kChipEdge, 2);
+        if (picked)
+            app.gfx.fill({box.x + 6, box.y + 6, 16, 16}, gfx::kFocus);
+        app.gfx.text(label, row.x + 84, row.y + 12, gfx::FontSize::Note,
+                     dead ? gfx::kFaint : gfx::kText);
+        app.gfx.text(matches,
+                     row.x + row.w - 32 -
+                         app.gfx.text_width(matches, gfx::FontSize::Small),
+                     row.y + 16, gfx::FontSize::Small,
+                     dead ? gfx::kFaint : gfx::kTextDim);
+    }
+    if (count > kFilterRows) {  // more options than rows: scroll position
+        int track = kFilterRows * kFilterPitch - (kFilterPitch - kFilterRowH);
+        int thumb = track * kFilterRows / count;
+        int y = (track - thumb) * first / (count - kFilterRows);
+        int x = kFilterOptionX + kFilterOptionW + 14;
+        app.gfx.fill({x, kFilterY, 6, track}, gfx::kChip);
+        app.gfx.fill({x, kFilterY + y, 6, thumb}, gfx::kTextDim);
+    }
+
+    // No genres at all means the metadata download failed on the last refresh.
+    bool has_details = std::any_of(
+        app.filter_groups.begin(), app.filter_groups.end(),
+        [](const FilterGroup& group) { return group.prefix == 'g'; });
+    if (!has_details)
+        app.gfx.text(tr("Genres, dates and prices didn't download. Refresh the "
+                        "library (ZR) to get them."),
+                     kFilterGroupX, 944, gfx::FontSize::Small, gfx::kWarn);
+
+    draw_hints(app, {{"A", app.filter_in_options ? "Select" : "Open", true},
+                     {"X", "Clear filters"},
+                     {"B", app.filter_in_options ? "Back" : "Show games"},
+                     {"-", "Show games"}});
 }
 
 // Game detail (card 1f): big cover left, title + meta chips + action buttons
@@ -1473,10 +2011,20 @@ void draw_detail(App& app) {
     const Game& game = app.games[app.detail_index];
     if (game.name.empty()) app.names->request(game);
 
+    if (!app.skin.classic()) {  // its own picture behind it, well dimmed
+        if (const Covers::Image* hero = game_hero(app, game)) {
+            int h = gfx::kWidth * hero->h / std::max(1, hero->w);
+            app.gfx.draw_texture(
+                hero->texture,
+                {0, (gfx::kHeight - h) / 2, gfx::kWidth, h});
+            app.gfx.fill({0, 0, gfx::kWidth, gfx::kHeight},
+                         {gfx::kBg.r, gfx::kBg.g, gfx::kBg.b, 212});
+        }
+    }
     SDL_Rect cover_rect = {kGridX, 120, 520, 780};
-    SDL_Texture* cover = app.covers->get(game.title_id, game.box_art_url);
+    const Covers::Image* cover = game_poster(app, game, cover_rect.h);
     if (cover)
-        app.gfx.draw_texture(cover, cover_rect);
+        app.gfx.draw_texture(cover->texture, cover_rect);
     else
         draw_cover_fallback(app, game, cover_rect, gfx::FontSize::Huge);
     bool fav = is_favorite(app, game.title_id);
@@ -1489,8 +2037,9 @@ void draw_detail(App& app) {
 
     int rx = 790;
     const std::string& title = game.name.empty() ? game.title_id : game.name;
-    app.gfx.text(title.substr(0, 34), rx, 150, gfx::FontSize::Title,
-                 gfx::kText);
+    app.gfx.text(fit_text(app, title, gfx::FontSize::Title,
+                          gfx::kWidth - kMargin - rx),
+                 rx, 150, gfx::FontSize::Title, gfx::kText);
 
     // Meta chips: kSurface pills with XS text.
     int cx2 = rx;
@@ -1503,21 +2052,42 @@ void draw_detail(App& app) {
     for (const auto& [label, color] : availability_chips(game))
         meta_chip(label, color);
     if (game.playable())
-        meta_chip(kQualityLabels[app.settings.quality], gfx::kTextDim);
-    if (fav) meta_chip("★ Favorite", gfx::kWarn);
+        meta_chip(tr(kQualityLabels[app.settings.quality]), gfx::kTextDim);
+    if (fav) meta_chip(tr("★ Favorite"), gfx::kWarn);
+
+    // Store facts, when the library refresh brought them: the same values the
+    // Browse tab sorts and filters on.
+    std::string genres, dates;
+    for (const std::string& tag : game.tags)
+        if (tag[0] == 'g')
+            genres += (genres.empty() ? "" : "  ·  ") + filter_label(tag);
+    auto add_date = [&dates](const char* what, const std::string& iso) {
+        std::string date = pretty_date(iso);
+        if (date.empty()) return;
+        dates += (dates.empty() ? "" : "  ·  ") + std::string(tr(what)) + date;
+    };
+    add_date("Added ", game.added);
+    add_date("Released ", game.released);
+    if (leaving_soon(game)) add_date("Leaves ", game.leaving);
+    if (!game.publisher.empty())
+        genres = game.publisher + (genres.empty() ? "" : "  ·  ") + genres;
+    genres = fit_text(app, genres, gfx::FontSize::Small,
+                      gfx::kWidth - kMargin - rx);
+    app.gfx.text(genres, rx, 300, gfx::FontSize::Small, gfx::kTextDim);
+    app.gfx.text(dates, rx, 338, gfx::FontSize::Small, gfx::kFaint);
 
     // Action buttons, 640 wide. Buttons don't scale on focus — only
     // border+glow (and the primary keeps its accent fill). "Play on…" is
     // drawn only with a linked console (card 1f visibility rule).
-    const char* fav_label = fav ? "★ Remove favorite" : "★ Add favorite";
+    const char* fav_label = fav ? tr("★ Remove favorite") : tr("★ Add favorite");
     SDL_Rect play = {rx, 400, 640, 96};
     // Search reaches titles the account cannot stream; the button says so
     // rather than starting a session that the backend would refuse.
     bool can_play = game.playable();
     app.gfx.fill(play, can_play ? gfx::kAccent : gfx::kSurface);
-    app.gfx.text_centered(can_play ? "Play" : "Can't play this yet",
+    app.gfx.text_centered(can_play ? tr("Play") : tr("Can't play this yet"),
                           play.x + 320, play.y + 24, gfx::FontSize::Body,
-                          can_play ? gfx::kText : gfx::kTextDim);
+                          can_play ? gfx::kOnAccent : gfx::kTextDim);
     SDL_Rect favbtn = {rx, 520, 640, 96};
     app.gfx.fill(favbtn, gfx::kSurface);
     app.gfx.text_centered(fav_label, favbtn.x + 320, favbtn.y + 24,
@@ -1525,11 +2095,11 @@ void draw_detail(App& app) {
     SDL_Rect source = {rx, 640, 640, 96};
     if (!app.consoles.empty()) {
         app.gfx.fill(source, gfx::kSurface);
-        app.gfx.text("Play on…", source.x + 44, source.y + 24,
+        app.gfx.text(tr("Play on…"), source.x + 44, source.y + 24,
                      gfx::FontSize::Body, gfx::kText);
         std::string target = app.settings.source == 2   ? console_label(app)
                              : app.settings.source == 1 ? "xCloud"
-                                                        : "Ask every time";
+                                                        : tr("Ask every time");
         app.gfx.text(target,
                      source.x + source.w - 44 -
                          app.gfx.text_width(target, gfx::FontSize::Body),
@@ -1542,18 +2112,18 @@ void draw_detail(App& app) {
 
     std::string note;
     if (game.needs_ad_offering())
-        note = "Streams free with ads";
+        note = tr("Streams free with ads");
     else if (game.playable())
-        note = "Streams in your account's language · change in Settings";
+        note = tr("Streams in your account's language · change in Settings");
     else if (game.subscription)
-        note = "Included with Game Pass — this account has no plan covering it";
+        note = tr("Included with Game Pass — this account has no plan covering it");
     else
-        note = "This title isn't streamable from Xbox Cloud Gaming";
+        note = tr("This title isn't streamable from Xbox Cloud Gaming");
     // The cap is the server's, not ours: an ad-supported session is cut at
     // maxSessionLengthInSeconds, so say it before the stream starts.
     if (game.needs_ad_offering() && game.max_session_secs > 0)
-        note += " · sessions end after " +
-                std::to_string(game.max_session_secs / 60) + " minutes";
+        note += " · " + trf("sessions end after {} minutes",
+                            std::to_string(game.max_session_secs / 60));
     app.gfx.text(note, rx, app.consoles.empty() ? 680 : 792,
                  gfx::FontSize::Small, gfx::kFaint);
 
@@ -1567,7 +2137,7 @@ void draw_source_picker(App& app) {
     const std::string& game =
         app.launch_game.name.empty() ? app.launch_game.title_id
                                      : app.launch_game.name;
-    app.gfx.text_centered("Play " + game.substr(0, 24) + " on…",
+    app.gfx.text_centered(trf("Play {} on…", game.substr(0, 24)),
                           gfx::kWidth / 2, 150, gfx::FontSize::Title,
                           gfx::kText);
 
@@ -1583,32 +2153,32 @@ void draw_source_picker(App& app) {
         if (i == 1) app.gfx.frame(icon, gfx::kChipEdge, 2);
         app.gfx.text_centered(i == 0 ? "☁" : "⌂", icon.x + 36, icon.y + 14,
                               gfx::FontSize::Body,
-                              i == 0 ? gfx::kText : gfx::kTextDim);
+                              i == 0 ? gfx::kOnAccent : gfx::kTextDim);
 
         if (i == 0) {
             app.gfx.text("xCloud", card.x + 48, card.y + 164,
                          gfx::FontSize::Body, gfx::kText);
-            app.gfx.text("Play in the cloud.", card.x + 48, card.y + 224,
+            app.gfx.text(tr("Play in the cloud."), card.x + 48, card.y + 224,
                          gfx::FontSize::Note, gfx::kTextDim);
-            app.gfx.text("No console needed.", card.x + 48, card.y + 264,
+            app.gfx.text(tr("No console needed."), card.x + 48, card.y + 264,
                          gfx::FontSize::Note, gfx::kTextDim);
             app.gfx.fill({card.x + 48, card.y + 352, 12, 12}, gfx::kFocus);
-            app.gfx.text(std::string("Ready · ") +
-                             kQualityLabels[app.settings.quality],
+            app.gfx.text(trf("Ready · {}",
+                             tr(kQualityLabels[app.settings.quality])),
                          card.x + 72, card.y + 342, gfx::FontSize::Small,
                          gfx::kTextDim);
         } else {
             const HomeConsole& console = selected_console(app);
             app.gfx.text(console_label(app), card.x + 48, card.y + 164,
                          gfx::FontSize::Body, gfx::kText);
-            app.gfx.text("Remote play from", card.x + 48, card.y + 224,
+            app.gfx.text(tr("Remote play from"), card.x + 48, card.y + 224,
                          gfx::FontSize::Note, gfx::kTextDim);
             app.gfx.text(console.console_type, card.x + 48, card.y + 264,
                          gfx::FontSize::Note, gfx::kTextDim);
             bool on = console.power_state == "On";
             app.gfx.fill({card.x + 48, card.y + 352, 12, 12},
                          on ? gfx::kFocus : gfx::kWarn);
-            app.gfx.text(console.power_state + " · local network",
+            app.gfx.text(power_label(console) + " · " + tr("local network"),
                          card.x + 72, card.y + 342, gfx::FontSize::Small,
                          gfx::kTextDim);
         }
@@ -1616,7 +2186,7 @@ void draw_source_picker(App& app) {
     }
 
     app.gfx.text_centered(
-        "Hold A on either option to make it the default and skip this screen",
+        tr("Hold A on either option to make it the default and skip this screen"),
         gfx::kWidth / 2, 880, gfx::FontSize::Small, gfx::kFaint);
     draw_hints(app, {{"A", "Play", true}, {"B", "Back"}});
 }
@@ -1624,7 +2194,7 @@ void draw_source_picker(App& app) {
 // Account picker: the known accounts plus an "Add account" row. Reached from
 // Settings; A switches to the highlighted account, B goes back.
 void draw_accounts(App& app) {
-    app.gfx.text("Accounts", kMargin, 48, gfx::FontSize::Title, gfx::kText);
+    app.gfx.text(tr("Accounts"), kMargin, 48, gfx::FontSize::Title, gfx::kText);
 
     int add_row = static_cast<int>(g_accounts.size());
     int count = add_row + 1;
@@ -1640,20 +2210,20 @@ void draw_accounts(App& app) {
         std::string title;
         std::string value;
         if (i == add_row) {
-            title = "Add account";
-            value = "Sign in with another account";
+            title = tr("Add account");
+            value = tr("Sign in with another account");
         } else {
             const Account& account = g_accounts[i];
             title = account.gamertag.empty()
-                        ? "Account " + std::to_string(i + 1)
+                        ? trf("Account {}", std::to_string(i + 1))
                         : account.gamertag;
             if (account.id == g_active_account) {
-                value = "Active";
+                value = tr("Active");
             } else if (focused && app.remove_armed) {
-                value = "Press X again to remove";
+                value = tr("Press X again to remove");
             } else {
-                value = account_has_login(account.id) ? "Signed in"
-                                                      : "Not signed in";
+                value = account_has_login(account.id) ? tr("Signed in")
+                                                      : tr("Not signed in");
             }
         }
         app.gfx.text(title, row.x + 68, row.y + 26, gfx::FontSize::Body,
@@ -1678,42 +2248,104 @@ void draw_accounts(App& app) {
     draw_hints(app, hints);
 }
 
-void draw_settings(App& app) {
-    app.gfx.text("Settings", kMargin, 48, gfx::FontSize::Title, gfx::kText);
+// The rows of Settings, in the order they are listed.
+enum class SettingId {
+    Style, Look, UiLanguage, Quality, Mapping, Vibration, Region, Language, Volume, Pacing,
+    Sharpness, Deadzone, Nexus, Source, DebugHud, Accounts, SignOut
+};
 
-    struct Row {
-        const char* title;
-        std::string value;
+struct SettingRow {
+    SettingId id;
+    const char* title;
+    std::string value;
+    const char* line1;  // the note under the list
+    const char* line2;
+    bool opens = false;  // an A-row: no ‹ › carets
+};
+
+std::vector<SettingRow> setting_rows(const App& app) {
+    const Settings& set = app.settings;
+    std::vector<SettingRow> rows = {
+        {SettingId::Style, "Style", app.skin.name(),
+         "How the library looks: shelves, carousels, grids, lists. A opens the",
+         "whole list. In the library, press a stick to go through them."},
+        {SettingId::Look, "Colours & fonts", tr("Customize"),
+         "Change the style's colours, font, glass and 3D cases, seeing the",
+         "library as you do. Each style remembers a look of its own.", true},
+        {SettingId::UiLanguage, "Language",
+         set.ui_language < 0 ? trf("Automatic ({})",
+                                   kUiLanguageNames[system_language()])
+                             : kUiLanguageNames[set.ui_language],
+         "The language of the menus. Automatic uses the console's.",
+         "Games have a language of their own: see Game language."},
+        {SettingId::Quality, "Stream quality", tr(kQualityLabels[set.quality]),
+         "Higher quality needs a stronger connection — 5 GHz",
+         "Wi-Fi or docked LAN is recommended for high bitrate."},
+        {SettingId::Mapping, "Button layout", tr(kMappingLabels[set.mapping]),
+         "Positional keeps the Switch layout under your thumbs;",
+         "match labels follows the printed A/B/X/Y letters."},
+        {SettingId::Vibration, "Vibration", tr(kVibrationLabels[set.vibration]),
+         "Rumble intensity for the game's vibration effects.",
+         "High still leaves headroom to avoid the HD-rumble hum."},
+        {SettingId::Region, "Region bypass", tr(kRegionLabels[set.region]),
+         "Region bypass spoofs your location to Xbox to reach",
+         "xCloud from an unsupported country. Use at your own risk."},
+        {SettingId::Language, "Game language", tr(kLanguageLabels[set.language]),
+         "Sets the streamed console's language for games without",
+         "an in-game language menu. Takes effect on next launch."},
+        {SettingId::Volume, "Volume",
+         std::to_string(static_cast<int>(set.volume * 100 + 0.5f)) + "%",
+         "Output volume for streamed audio — raise it if the stream",
+         "sounds quiet even with the console at full volume."},
+        {SettingId::Pacing, "Video pacing", tr(set.smooth ? "Smooth" : "Standard"),
+         "Smooth evens motion out by holding one frame in reserve —",
+         "steadier 30 fps scenes for about one frame of extra lag."},
+        {SettingId::Sharpness, "Sharpness", tr(kSharpnessLabels[set.sharpness]),
+         "Sharpens the streamed image, which is a touch soft at",
+         "cloud bitrates. Low is subtle; High can ring on edges."},
+        {SettingId::Deadzone, "Stick deadzone", tr(kDeadzoneLabels[set.deadzone]),
+         "How far a stick must move off-center before it registers —",
+         "raise this if a stick drifts or creeps on its own at rest."},
+        {SettingId::Nexus, "Xbox button", tr(kNexusLabels[set.nexus]),
+         "Which combo presses the Xbox guide button. L3 + R3",
+         "conflicts with games that use both stick clicks."},
     };
-    std::vector<Row> rows = {
-        {"Stream quality", kQualityLabels[app.settings.quality]},
-        {"Button layout", kMappingLabels[app.settings.mapping]},
-        {"Vibration", kVibrationLabels[app.settings.vibration]},
-        {"Region bypass", kRegionLabels[app.settings.region]},
-        {"Game language", kLanguageLabels[app.settings.language]},
-        {"Volume",
-         std::to_string(static_cast<int>(app.settings.volume * 100 + 0.5f)) + "%"},
-        {"Video pacing", app.settings.smooth ? "Smooth" : "Standard"},
-        {"Sharpness", kSharpnessLabels[app.settings.sharpness]},
-        {"Stick deadzone", kDeadzoneLabels[app.settings.deadzone]},
-        {"Xbox button", kNexusLabels[app.settings.nexus]},
-    };
-    if (!app.consoles.empty())
-        rows.push_back({"Preferred source",
-                        app.settings.source == 2   ? console_label(app)
-                        : app.settings.source == 1 ? "xCloud"
-                                                   : "Ask every time"});
-    rows.push_back({"Debug HUD", app.settings.debug_hud ? "On" : "Off"});
-    int accounts_row = static_cast<int>(rows.size());
-    rows.push_back({"Accounts",
-                    std::to_string(g_accounts.size()) +
-                        (g_accounts.size() == 1 ? " account" : " accounts")});
+    if (!app.consoles.empty())  // only with a linked console
+        rows.push_back({SettingId::Source, "Preferred source",
+                        set.source == 2   ? console_label(app)
+                        : set.source == 1 ? "xCloud"
+                                          : tr("Ask every time"),
+                        "Where Play launches games: xCloud (cloud servers) or",
+                        "remote play from your own console over your network."});
+    rows.push_back({SettingId::DebugHud, "Debug HUD",
+                    tr(set.debug_hud ? "On" : "Off"),
+                    "On-screen overlay with live stream stats (resolution, FPS,",
+                    "bitrate, loss). Toggle in-game by holding ZL + ZR + −."});
+    rows.push_back({SettingId::Accounts, "Accounts",
+                    trn("account", "accounts",
+                        static_cast<int>(g_accounts.size())),
+                    "Share the console: each account keeps its own sign-in,",
+                    "library and favorites. Press A to switch or add one.",
+                    true});
     // Sign out lives here rather than on a library shoulder button so a stray
     // press can never log the account out; it also takes a second A to confirm.
-    int signout_row = static_cast<int>(rows.size());
-    rows.push_back({"Sign out", app.signout_armed
-                                    ? "Press A again to confirm"
-                                    : app.gamertag});
+    rows.push_back({SettingId::SignOut, "Sign out",
+                    app.signout_armed ? tr("Press A again to confirm")
+                                      : app.gamertag,
+                    "Signs this Switch out of your Microsoft account and clears",
+                    "the saved sign-in. Cloud saves and games are not affected.",
+                    true});
+    return rows;
+}
+
+void draw_settings(App& app) {
+    app.gfx.text(tr("Settings"), kMargin, 48, gfx::FontSize::Title, gfx::kText);
+
+    std::vector<SettingRow> rows = setting_rows(app);
+    app.settings_cursor = std::clamp(app.settings_cursor, 0,
+                                     static_cast<int>(rows.size()) - 1);
+    const SettingRow& current = rows[app.settings_cursor];
+    bool danger = current.id == SettingId::SignOut && app.signout_armed;
     // The list must clear the note box at y=820, which fits 8 rows at the
     // tightened 78/70 pitch. Volume + pacing + Debug HUD (+ source + sign out on
     // a linked console) overflow that, so instead of shrinking rows further the
@@ -1735,6 +2367,7 @@ void draw_settings(App& app) {
     for (int i = first; i < first + shown; ++i) {
         SDL_Rect row = {120, 170 + (i - first) * pitch, gfx::kWidth - 240,
                         row_h};
+        int text_y = row.y + (row.h - 44) / 2;
         bool focused = i == app.settings_cursor;
         // Row-focus variant (card 1g): wide elements don't scale — surface
         // lift + 10px side bar + 4px border + one glow frame instead.
@@ -1746,27 +2379,27 @@ void draw_settings(App& app) {
                           {gfx::kFocus.r, gfx::kFocus.g, gfx::kFocus.b, 90},
                           5);
         }
-        app.gfx.text(rows[i].title, row.x + 68, row.y + 26,
+        app.gfx.text(tr(rows[i].title), row.x + 68, text_y,
                      gfx::FontSize::Body, gfx::kText);
         int vw = app.gfx.text_width(rows[i].value, gfx::FontSize::Body);
-        if (i == signout_row || i == accounts_row) {
+        if (rows[i].opens) {
             // Action rows: no ‹ › carets (A opens/confirms them), and the
             // armed sign-out reads as danger.
-            app.gfx.text(rows[i].value, row.x + row.w - 44 - vw, row.y + 26,
+            app.gfx.text(rows[i].value, row.x + row.w - 44 - vw, text_y,
                          gfx::FontSize::Body,
-                         i == signout_row && app.signout_armed ? gfx::kError
-                         : focused                            ? gfx::kText
-                                                              : gfx::kTextDim);
+                         focused && danger ? gfx::kError
+                         : focused         ? gfx::kText
+                                           : gfx::kTextDim);
         } else if (focused) {
             int vx = row.x + row.w - 44 - vw;
-            app.gfx.text("‹", vx - 56, row.y + 26, gfx::FontSize::Body,
+            app.gfx.text("‹", vx - 56, text_y, gfx::FontSize::Body,
                          gfx::kTextDim);
-            app.gfx.text(rows[i].value, vx, row.y + 26, gfx::FontSize::Body,
+            app.gfx.text(rows[i].value, vx, text_y, gfx::FontSize::Body,
                          gfx::kFocus);
-            app.gfx.text("›", row.x + row.w - 44 + 20, row.y + 26,
+            app.gfx.text("›", row.x + row.w - 44 + 20, text_y,
                          gfx::FontSize::Body, gfx::kTextDim);
         } else {
-            app.gfx.text(rows[i].value, row.x + row.w - 44 - vw, row.y + 26,
+            app.gfx.text(rows[i].value, row.x + row.w - 44 - vw, text_y,
                          gfx::FontSize::Body, gfx::kAccent);
         }
     }
@@ -1774,86 +2407,31 @@ void draw_settings(App& app) {
     // Contextual note: a fixed structured box (fill kBar + frame + accent
     // side bar), swapping content with the focused row. The bar turns kWarn
     // while Region bypass is active.
-    const char* line1;
-    const char* line2;
-    if (app.settings_cursor == signout_row) {
-        line1 = "Signs this Switch out of your Microsoft account and clears";
-        line2 = "the saved sign-in. Cloud saves and games are not affected.";
-    } else if (app.settings_cursor == accounts_row) {
-        line1 = "Share the console: each account keeps its own sign-in,";
-        line2 = "library and favorites. Press A to switch or add one.";
-    } else if (app.settings_cursor == accounts_row - 1) {
-        line1 = "On-screen overlay with live stream stats (resolution, FPS,";
-        line2 = "bitrate, loss). Toggle in-game by holding ZL + ZR + −.";
-    } else switch (app.settings_cursor) {
-        case 5:
-            line1 = "Output volume for streamed audio — raise it if the stream";
-            line2 = "sounds quiet even with the console at full volume.";
-            break;
-        case 6:
-            line1 = "Smooth evens motion out by holding one frame in reserve —";
-            line2 = "steadier 30 fps scenes for about one frame of extra lag.";
-            break;
-        case 7:
-            line1 = "Sharpens the streamed image, which is a touch soft at";
-            line2 = "cloud bitrates. Low is subtle; High can ring on edges.";
-            break;
-        case 8:
-            line1 = "How far a stick must move off-center before it registers —";
-            line2 = "raise this if a stick drifts or creeps on its own at rest.";
-            break;
-        case 9:
-            line1 = "Which combo presses the Xbox guide button. L3 + R3";
-            line2 = "conflicts with games that use both stick clicks.";
-            break;
-        case 10:
-            line1 = "Where Play launches games: xCloud (cloud servers) or";
-            line2 = "remote play from your own console over your network.";
-            break;
-        case 1:
-            line1 = "Positional keeps the Switch layout under your thumbs;";
-            line2 = "match labels follows the printed A/B/X/Y letters.";
-            break;
-        case 2:
-            line1 = "Rumble intensity for the game's vibration effects.";
-            line2 = "High still leaves headroom to avoid the HD-rumble hum.";
-            break;
-        case 3:
-            line1 = "Region bypass spoofs your location to Xbox to reach";
-            line2 = "xCloud from an unsupported country. Use at your own risk.";
-            break;
-        case 4:
-            line1 = "Sets the streamed console's language for games without";
-            line2 = "an in-game language menu. Takes effect on next launch.";
-            break;
-        default:
-            line1 = "Higher quality needs a stronger connection — 5 GHz";
-            line2 = "Wi-Fi or docked LAN is recommended for high bitrate.";
-            break;
-    }
     SDL_Rect note = {120, 820, gfx::kWidth - 240, 120};
     app.gfx.fill(note, gfx::kBar);
     app.gfx.frame(note, gfx::kChip, 2);
     app.gfx.fill({note.x + 28, note.y + 28, 8, 64},
-                 app.signout_armed && app.settings_cursor == signout_row
-                     ? gfx::kError
+                 danger ? gfx::kError
                  : app.settings.region != 0 ? gfx::kWarn
                                             : gfx::kAccent);
-    app.gfx.text(line1, note.x + 64, note.y + 20, gfx::FontSize::Note,
+    app.gfx.text(tr(current.line1), note.x + 64, note.y + 20, gfx::FontSize::Note,
                  gfx::kTextDim);
-    app.gfx.text(line2, note.x + 64, note.y + 60, gfx::FontSize::Note,
+    app.gfx.text(tr(current.line2), note.x + 64, note.y + 60, gfx::FontSize::Note,
                  gfx::kTextDim);
 
     if (!app.last_exit_step.empty())
         app.gfx.text("debug · last exit reached: " + app.last_exit_step,
                      kMargin, kFooterY - 36, gfx::FontSize::Small,
                      gfx::kFaint);
-    if (app.settings_cursor == signout_row)
-        draw_hints(app, {{"A", app.signout_armed ? "Confirm sign out"
-                                                 : "Sign out", true},
-                         {"B", "Back"}});
-    else
-        draw_hints(app, {{"◀ ▶", "Change"}, {"B", "Back"}});
+    std::vector<Hint> hints = {{"◀ ▶", "Change"}, {"B", "Back"}};
+    if (current.id == SettingId::SignOut)
+        hints[0] = {"A", app.signout_armed ? "Confirm sign out" : "Sign out",
+                    true};
+    else if (current.opens)
+        hints[0] = {"A", "Open", true};
+    else if (current.id == SettingId::Style)
+        hints.insert(hints.begin(), {"A", "All styles", true});
+    draw_hints(app, hints);
 }
 
 #ifdef GNX_NATIVE_STREAM
@@ -1980,20 +2558,23 @@ std::string friendly_error(const std::string& raw) {
     std::string s = lowercase(raw);
     auto has = [&](const char* n) { return s.find(n) != std::string::npos; };
     if (has("resolve host") || has("couldn't resolve") || has("could not resolve"))
-        return "Couldn't reach Microsoft sign-in (DNS). Check your connection; "
+        return tr("Couldn't reach Microsoft sign-in (DNS). Check your connection; "
                "on a shared PC or phone hotspot, set a manual DNS such as "
-               "1.1.1.1 on the console.";
+               "1.1.1.1 on the console.");
     if (has("timed out") || has("timeout"))
-        return "The connection timed out. Check your network and try again.";
+        return tr("The connection timed out. Check your network and try again.");
     if (has("connection refused") || has("connect to host") ||
         has("couldn't connect") || has("could not connect"))
-        return "Couldn't connect to the server. Check your internet and retry.";
+        return tr("Couldn't connect to the server. Check your internet and retry.");
     if (has("agentcommanderror"))
-        return "Your console didn't accept the session. Make sure it's on (or "
-               "in Instant-on) and try again.";
+        return tr("Your console didn't accept the session. Make sure it's on (or "
+               "in Instant-on) and try again.");
     if (has("401") || has("403") || has("unauthorized") || has("token"))
-        return "Sign-in expired or was rejected. Try signing in again.";
-    return raw;
+        return tr("Sign-in expired or was rejected. Try signing in again.");
+    const std::string failed = "Session failed: ";
+    if (raw.compare(0, failed.size(), failed) == 0)
+        return trf("Session failed: {}", raw.substr(failed.size()));
+    return tr(raw);
 }
 
 // Word-wrap `text` to lines no wider than max_width at `size`, drawing them from
@@ -2053,7 +2634,7 @@ int draw_error_card(App& app, const SDL_Rect& card, const char* title,
     app.gfx.frame(icon, gfx::kError, 3);
     app.gfx.text_centered("!", icon.x + 28, icon.y + 10, gfx::FontSize::Body,
                           gfx::kError);
-    app.gfx.text(title, icon.x + 80, card.y + 34, gfx::FontSize::Title,
+    app.gfx.text(tr(title), icon.x + 80, card.y + 34, gfx::FontSize::Title,
                  gfx::kError);
     app.gfx.fill({card.x, card.y + 128, card.w, 2}, gfx::kChip);
 
@@ -2069,7 +2650,7 @@ int draw_error_card(App& app, const SDL_Rect& card, const char* title,
     if (show_log_path) {
         SDL_Rect log = {card.x + 48, y, card.w - 96, 56};
         app.gfx.fill(log, gfx::kSurface);
-        app.gfx.text("log: /switch/green-nx/stream-log.txt", log.x + 24,
+        app.gfx.text(trf("log: {}", "/switch/green-nx/stream-log.txt"), log.x + 24,
                      log.y + 12, gfx::FontSize::Small, gfx::kTextDim);
         y += 76;
     }
@@ -2078,6 +2659,16 @@ int draw_error_card(App& app, const SDL_Rect& card, const char* title,
 
 // Map the engine's status line onto the 4 real connection stages shown under
 // the progress bar (card 1h).
+// The engine's stage, which may end in "... (attempt 2 of 6)".
+std::string stream_status(const std::string& status) {
+    size_t at = status.find(" (attempt "), of = status.find(" of ", at);
+    if (at == std::string::npos || of == std::string::npos) return tr(status);
+    size_t number = at + 10;
+    return tr(status.substr(0, at)) + " " +
+           trf("(attempt {} of {})", status.substr(number, of - number),
+               status.substr(of + 4, status.size() - of - 5));
+}
+
 int stream_phase(const std::string& status) {
     std::string s = lowercase(status);
     if (s.find("video") != std::string::npos ||
@@ -2138,7 +2729,7 @@ void draw_stream(App& app, SDL_Joystick* joystick) {
             app.gfx.fill({0, kFooterY, gfx::kWidth, kFooterH},
                          {0, 0, 0, 153});
             app.gfx.text_centered(
-                "Hold  −  and  +  together to leave the stream",
+                tr("Hold  −  and  +  together to leave the stream"),
                 gfx::kWidth / 2, gfx::kHeight - 62, gfx::FontSize::Small,
                 gfx::kTextDim);
         }
@@ -2160,7 +2751,7 @@ void draw_stream(App& app, SDL_Joystick* joystick) {
                                      : app.launch_game.name;
     app.gfx.text_centered(label, gfx::kWidth / 2, 584, gfx::FontSize::Title,
                           gfx::kText);
-    app.gfx.text_centered(app.engine->status(), gfx::kWidth / 2, 664,
+    app.gfx.text_centered(stream_status(app.engine->status()), gfx::kWidth / 2, 664,
                           gfx::FontSize::Note, gfx::kTextDim);
 
     int phase = stream_phase(app.engine->status());
@@ -2171,30 +2762,31 @@ void draw_stream(App& app, SDL_Joystick* joystick) {
     const char* stages[4] = {"Session", "ICE", "DTLS", "Video"};
     int total = 0;
     for (int i = 0; i < 4; ++i)
-        total += app.gfx.text_width(stages[i], gfx::FontSize::Small) + 32;
+        total += app.gfx.text_width(tr(stages[i]), gfx::FontSize::Small) + 32;
     int sx = (gfx::kWidth - (total - 32)) / 2;
     for (int i = 0; i < 4; ++i) {
         gfx::Color color = i < phase ? gfx::kFocus
                            : i == phase ? gfx::kText
                                         : gfx::kFaint;
-        sx += app.gfx.text(stages[i], sx, 768, gfx::FontSize::Small, color) +
+        sx += app.gfx.text(tr(stages[i]), sx, 768, gfx::FontSize::Small, color) +
               32;
     }
 
     // In-stream controls, taught here because once deko3d owns the display
     // no overlay can be drawn on Switch — this screen is the last chance.
     app.gfx.text_centered(
-        "In the stream:  hold  −  and  +  together to leave   ·   "
-        "ZL + ZR + up  if the controller stops responding",
+        tr("In the stream:  hold  −  and  +  together to leave   ·   "
+           "ZL + ZR + up  if the controller stops responding"),
         gfx::kWidth / 2, 920, gfx::FontSize::Small, gfx::kTextDim);
 
     // Source/quality chip, top right.
     std::string quality =
         app.launching_home
             ? (app.consoles.empty() || app.consoles[0].name.empty()
-                   ? std::string("Your Xbox")
+                   ? std::string(tr("Your Xbox"))
                    : app.consoles[0].name)
-            : std::string("xCloud · ") + kQualityLabels[app.settings.quality];
+            : std::string("xCloud · ") +
+                  tr(kQualityLabels[app.settings.quality]);
     int qw = app.gfx.text_width(quality, gfx::FontSize::Small) + 40;
     app.gfx.fill({gfx::kWidth - kMargin - qw, 48, qw, 44},
                  {gfx::kSurface.r, gfx::kSurface.g, gfx::kSurface.b, 217});
@@ -2233,9 +2825,9 @@ void draw_fatal(App& app) {
         app.gfx.fill(tip, gfx::kSurface);
         app.gfx.frame(tip, gfx::kWarn, 2);
         app.gfx.fill({tip.x + 28, tip.y + 28, 8, 94}, gfx::kWarn);
-        app.gfx.text("Xbox Cloud Gaming may be unavailable in your region.",
+        app.gfx.text(tr("Xbox Cloud Gaming may be unavailable in your region."),
                      tip.x + 64, tip.y + 22, gfx::FontSize::Note, gfx::kText);
-        app.gfx.text("Press ZL for Settings, turn on Region bypass, then X.",
+        app.gfx.text(tr("Press ZL for Settings, turn on Region bypass, then X."),
                      tip.x + 64, tip.y + 74, gfx::FontSize::Note,
                      gfx::kTextDim);
     }
@@ -2252,11 +2844,13 @@ struct Input {
     bool up = false, down = false, left = false, right = false;
     bool plus = false, minus = false, zl = false, zr = false;
     bool l = false, r = false;
+    bool stick = false;            // either stick pressed in
     bool quit = false;
     bool joystick_reopened = false;  // zombie-handle recovery fired this poll
     bool touch = false;            // a finger tapped this frame
     int touch_x = 0, touch_y = 0;  // tap position in 1920x1080 design space
     int swipe_rows = 0;            // vertical swipe -> grid rows to scroll
+    int swipe_cols = 0;            // horizontal swipe -> games to go along
 };
 
 Input poll_input(SDL_Joystick*& joystick) {
@@ -2294,6 +2888,9 @@ Input poll_input(SDL_Joystick*& joystick) {
             if (ady > 120 && ady > adx) {  // vertical swipe -> scroll the grid
                 input.swipe_rows = -dy / (kCardH + kGapY);
                 if (input.swipe_rows == 0) input.swipe_rows = dy < 0 ? 1 : -1;
+            } else if (adx > 120) {
+                input.swipe_cols = -dx / 260;
+                if (input.swipe_cols == 0) input.swipe_cols = dx < 0 ? 1 : -1;
             } else {  // a tap
                 input.touch = true;
                 input.touch_x = static_cast<int>(event.tfinger.x * gfx::kWidth);
@@ -2316,6 +2913,8 @@ Input poll_input(SDL_Joystick*& joystick) {
                 case kBtnZR: input.zr = true; break;
                 case kBtnL: input.l = true; break;
                 case kBtnR: input.r = true; break;
+                case kBtnLStick:
+                case kBtnRStick: input.stick = true; break;
             }
         }
         if (event.type == SDL_KEYDOWN) {  // desktop testing
@@ -2328,9 +2927,13 @@ Input poll_input(SDL_Joystick*& joystick) {
                 case SDLK_RIGHT: input.right = true; break;
                 case SDLK_s: input.y = true; break;
                 case SDLK_f: input.x = true; break;   // favorite
+                case SDLK_b: input.b = true; break;
+                case SDLK_MINUS: input.minus = true; break;
                 case SDLK_r: input.zr = true; break;  // refresh
                 case SDLK_LEFTBRACKET: input.l = true; break;
                 case SDLK_RIGHTBRACKET: input.r = true; break;
+                case SDLK_z: input.zl = true; break;
+                case SDLK_t: input.stick = true; break;
             }
         }
     }
@@ -2462,6 +3065,196 @@ Input poll_input(SDL_Joystick*& joystick) {
     return input;
 }
 
+// poll_input() reports one step per press; lists and shelves also want
+// hold-to-scroll: while a direction is held, this presses it again and again.
+void repeat_held(SDL_Joystick* joystick, Input& input) {
+    static int last = 0;
+    static Uint32 next = 0;
+    int held = 0;  // 1 down, 2 up, 3 right, 4 left
+    if (joystick) {
+        int x = SDL_JoystickGetAxis(joystick, 0);
+        int y = SDL_JoystickGetAxis(joystick, 1);
+        if (SDL_JoystickGetButton(joystick, kBtnDown) || y > 16000) held = 1;
+        else if (SDL_JoystickGetButton(joystick, kBtnUp) || y < -16000) held = 2;
+        else if (SDL_JoystickGetButton(joystick, kBtnRight) || x > 16000)
+            held = 3;
+        else if (SDL_JoystickGetButton(joystick, kBtnLeft) || x < -16000)
+            held = 4;
+    }
+    Uint32 now = SDL_GetTicks();
+    if (held != last) {  // fresh press: poll_input() already counted it
+        last = held;
+        next = now + 400;
+        return;
+    }
+    if (held == 0 || static_cast<Sint32>(now - next) < 0) return;
+    next = now + 90;
+    (held == 1   ? input.down
+     : held == 2 ? input.up
+     : held == 3 ? input.right
+                 : input.left) = true;
+}
+
+// One frame of input for the panel.
+void update_filters(App& app, Input input, SDL_Joystick* joystick) {
+    repeat_held(joystick, input);
+    if (input.minus) return close_filters(app);
+    if (input.x) {
+        app.browse.tags.clear();
+        app.cursor = 0;
+        refresh_filters(app);
+        return;
+    }
+
+    int groups = static_cast<int>(app.filter_groups.size()) + 1;
+    if (input.touch) {
+        int row = input.touch_y >= kFilterY
+                      ? (input.touch_y - kFilterY) / kFilterPitch
+                      : -1;
+        int x = input.touch_x;
+        if (row >= 0 && x >= kFilterGroupX &&
+            x < kFilterGroupX + kFilterGroupW && row < groups) {
+            app.filter_in_options = false;
+            select_filter_row(app, row);
+        } else if (row >= 0 && row < kFilterRows && x >= kFilterOptionX &&
+                   x < kFilterOptionX + kFilterOptionW) {
+            int option = app.filter_scroll + row;
+            if (option < filter_option_count(app)) {
+                app.filter_in_options = true;
+                app.filter_option = option;
+                activate_filter_option(app);
+            }
+        }
+        return;
+    }
+
+    if (app.filter_in_options) {
+        int count = filter_option_count(app);
+        int step = (input.down ? 1 : 0) - (input.up ? 1 : 0);
+        if (step != 0)  // wraps: the long lists are quicker from the bottom
+            app.filter_option = (app.filter_option + step + count) % count;
+        if (input.swipe_rows != 0)
+            app.filter_option = std::clamp(
+                app.filter_option + input.swipe_rows * 6, 0, count - 1);
+        scroll_filter_options(app);
+        if (input.b || input.left) app.filter_in_options = false;
+        else if (input.a) activate_filter_option(app);
+    } else {
+        if (input.down) select_filter_row(app, (app.filter_row + 1) % groups);
+        if (input.up)
+            select_filter_row(app, (app.filter_row - 1 + groups) % groups);
+        if (input.swipe_rows != 0) {  // scroll the options without focus
+            app.filter_option =
+                std::clamp(app.filter_option + input.swipe_rows * 6, 0,
+                           filter_option_count(app) - 1);
+            scroll_filter_options(app);
+        }
+        if (input.b) return close_filters(app);
+        if (input.a || input.right) app.filter_in_options = true;
+    }
+}
+
+// ---- styles: presses and taps ------------------------------------------------
+
+void open_look(App& app, Scene back) {
+    app.look_return = back;
+    app.skin.open_look();
+    app.scene = Scene::Look;
+}
+
+void open_styles(App& app, Scene back) {
+    app.styles_return = back;
+    app.skin.open_styles();
+    app.scene = Scene::Styles;
+}
+
+// A tap on the library as a style draws it: on a game, to choose it, and on
+// the chosen one, A; on a button, the button it stands for.
+void tap_skin(App& app, Input& input, int& cursor, int count) {
+    const Skin::Hit* hit = app.skin.hit(input.touch_x, input.touch_y);
+    if (!hit) return;
+    if (hit->game >= 0) {
+        if (hit->game == cursor) input.a = true;
+        else app.skin.select(*hit, count, cursor);
+        return;
+    }
+    const std::string action = hit->action;
+    const int tabs = app.consoles.empty() ? kTabCount - 1 : kTabCount;
+    auto go_to_tab = [&app](LibraryTab tab) {
+        app.tab = tab;
+        app.cursor = 0;
+        apply_filter(app);
+    };
+    if (action == "open") input.a = true;
+    else if (action == "favorite") input.x = true;
+    else if (action == "search") input.y = true;
+    else if (action == "filters") input.minus = true;
+    else if (action == "settings") input.zl = true;
+    else if (action == "refresh") input.zr = true;
+    else if (action == "exit") input.plus = true;
+    else if (action == "style") input.stick = true;
+    else if (action == "prev_tab") input.l = true;
+    else if (action == "next_tab") input.r = true;
+    else if (action == "flip") app.skin.flip();
+    else if (action == "page_prev") app.skin.page(-1, count, cursor);
+    else if (action == "page_next") app.skin.page(1, count, cursor);
+    else if (action == "tab_all") go_to_tab(LibraryTab::All);
+    else if (action == "tab_favorites") go_to_tab(LibraryTab::Favorites);
+    else if (action == "accounts") {
+        app.accounts_cursor = 0;
+        app.remove_armed = false;
+        app.scene = Scene::Accounts;
+    } else if (action.rfind("tab_", 0) == 0) {
+        int tab = std::atoi(action.c_str() + 4);
+        if (tab >= 0 && tab < tabs) go_to_tab(static_cast<LibraryTab>(tab));
+    }
+}
+
+// The directions, as the style is laid out.
+void move_in_skin(App& app, const Input& input, int& cursor, int count) {
+    int dx = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+    int dy = (input.down ? 1 : 0) - (input.up ? 1 : 0);
+    if (dx || dy) app.skin.move(dx, dy, count, cursor);
+    if (input.swipe_cols != 0) {
+        if (app.skin.paged())
+            app.skin.page(input.swipe_cols > 0 ? 1 : -1, count, cursor);
+        else
+            for (int i = 0; i < std::abs(input.swipe_cols); ++i)
+                app.skin.move(input.swipe_cols > 0 ? 1 : -1, 0, count, cursor);
+    }
+    if (input.swipe_rows != 0 && !app.skin.paged()) {
+        int steps = std::abs(input.swipe_rows) * (app.skin.vertical() ? 4 : 1);
+        for (int i = 0; i < steps; ++i)
+            app.skin.move(0, input.swipe_rows > 0 ? 1 : -1, count, cursor);
+    }
+}
+
+// The two panels beside the library: Styles, and Colours & fonts.
+void update_skin_panel(App& app, Input input, SDL_Joystick* joystick) {
+    repeat_held(joystick, input);
+    const bool styles = app.scene == Scene::Styles;
+    if (input.touch) {  // a row: to it, and then whatever its button does
+        int before = app.skin.panel_cursor();
+        if (!app.skin.tap_panel(input.touch_x, input.touch_y))
+            input.b = true;
+        else if (app.skin.panel_cursor() == before)
+            (styles || app.skin.on_style_row() ? input.a : input.right) = true;
+    }
+    SkinInput in;
+    in.up = input.up, in.down = input.down;
+    in.left = input.left, in.right = input.right;
+    in.a = input.a, in.b = input.b, in.x = input.x, in.y = input.y;
+    if (styles) {
+        if (!app.skin.update_styles(in)) app.scene = app.styles_return;
+        return;
+    }
+    if (input.a && app.skin.on_style_row()) return open_styles(app, Scene::Look);
+    if (!app.skin.update_look(in, [](const std::string& now) {
+            return keyboard_input(now, "Colour as #RRGGBB");
+        }))
+        app.scene = app.look_return;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -2507,8 +3300,11 @@ int main(int argc, char** argv) {
     app.auth = std::make_unique<XboxAuth>(user_path("tokens.json"));
     app.auth->set_abort_flag(&app.abort_http);
     app.settings = load_settings();
+    apply_ui_language(app.settings);
+    app.skin.load(kDataDir);
     app.favorites = load_id_list("favorites.json");
     app.history = load_id_list("history.json");
+    app.browse = load_browse_state();
     {
         // Surface the previous run's last exit breadcrumb in Settings, so the
         // black-screen-on-exit bug can be diagnosed without pulling the SD.
@@ -2556,6 +3352,7 @@ int main(int argc, char** argv) {
                     else if (k == "R") input.r = true;
                     else if (k == "ZL") input.zl = true;
                     else if (k == "ZR") input.zr = true;
+                    else if (k == "-") input.minus = true;
                     input.touch = false;  // consumed by the hint bar
                     break;
                 }
@@ -2565,7 +3362,9 @@ int main(int argc, char** argv) {
         // Snapshot navigation state; a menu tick plays below if it moved this
         // frame (grid cursor, tab, console cursor, settings row).
         int nav_cursor = app.cursor, nav_console = app.console_cursor,
-            nav_settings = app.settings_cursor;
+            nav_settings = app.settings_cursor,
+            nav_filter = app.filter_row * 1000 + app.filter_option,
+            nav_panel = app.skin.panel_cursor();
         LibraryTab nav_tab = app.tab;
 
         switch (app.scene) {
@@ -2643,8 +3442,30 @@ int main(int argc, char** argv) {
                 break;
 
             case Scene::Library: {
-                int tabs = app.consoles.empty() ? 3 : kTabCount;
+                int tabs = app.consoles.empty() ? kTabCount - 1 : kTabCount;
                 bool console_tab = app.tab == LibraryTab::Consoles;
+                const bool classic = app.skin.classic();
+                repeat_held(joystick, input);
+                app.spin = 0;
+                if (joystick) {
+                    float x = SDL_JoystickGetAxis(joystick, 2) / 32767.0f;
+                    if (std::fabs(x) > 0.25f) app.spin = x;
+                }
+                if (input.touch && !classic) {
+                    if (console_tab)
+                        tap_skin(app, input, app.console_cursor,
+                                 static_cast<int>(app.consoles.size()));
+                    else
+                        tap_skin(app, input, app.cursor,
+                                 static_cast<int>(app.visible.size()));
+                    input.touch = false;
+                    if (app.scene != Scene::Library) break;
+                    console_tab = app.tab == LibraryTab::Consoles;
+                }
+                if (input.stick) {
+                    app.skin.step(1);
+                    break;
+                }
 
                 // Touch: tap a tab to switch, or a card to select + open it,
                 // reusing the A path (input.a) below. Design-space coords.
@@ -2703,15 +3524,19 @@ int main(int argc, char** argv) {
                     app.tab = static_cast<LibraryTab>(t);
                     app.cursor = 0;
                     apply_filter(app);
+                    if (!app.skin.shows_tabs()) app.skin.notice(tr(kTabNames[t]));
                     break;
                 }
 
                 if (console_tab) {
+                    if (!classic)
+                        move_in_skin(app, input, app.console_cursor,
+                                     static_cast<int>(app.consoles.size()));
                     int last = static_cast<int>(app.consoles.size()) - 1;
-                    if (input.left)
+                    if (input.left && classic)
                         app.console_cursor =
                             std::max(0, app.console_cursor - 1);
-                    if (input.right)
+                    if (input.right && classic)
                         app.console_cursor =
                             std::min(last, app.console_cursor + 1);
                     if (input.a && last >= 0) {
@@ -2719,11 +3544,17 @@ int main(int argc, char** argv) {
                         app.launch_game = Game{};
                         app.launch_game.title_id = console.server_id;
                         app.launch_game.name = console.name.empty()
-                                                   ? "Your Xbox"
+                                                   ? tr("Your Xbox")
                                                    : console.name;
                         launch_stream(app, true);
                     }
                 } else {
+                    if (!classic) {
+                        move_in_skin(app, input, app.cursor,
+                                     static_cast<int>(app.visible.size()));
+                        input.up = input.down = input.left = input.right = false;
+                        input.swipe_rows = 0;
+                    }
                     int step = 0;
                     if (input.right) step = 1;
                     if (input.left) step = -1;
@@ -2749,6 +3580,15 @@ int main(int argc, char** argv) {
                         apply_filter(app);
                     }
                 }
+                if (input.minus && !console_tab) {
+                    if (app.tab != LibraryTab::Browse) {  // where they apply
+                        app.tab = LibraryTab::Browse;
+                        app.cursor = 0;
+                        apply_filter(app);
+                    }
+                    open_filters(app);
+                    break;
+                }
                 if (input.zr) {  // refresh library from Xbox
                     app.scene = Scene::LoadingLibrary;
                     start_library_load(app, true);
@@ -2767,6 +3607,10 @@ int main(int argc, char** argv) {
                 if (input.plus) running = false;
                 break;
             }
+
+            case Scene::Filters:
+                update_filters(app, input, joystick);
+                break;
 
             case Scene::Detail: {
                 int last = app.consoles.empty() ? 1 : 2;
@@ -2829,26 +3673,33 @@ int main(int argc, char** argv) {
             }
 
             case Scene::Settings: {
-                // Row order: quality, mapping, vibration, region, language,
-                // volume, pacing, sharpness, deadzone, Xbox button, [source
-                // when a console is linked], Debug HUD, accounts, sign out.
-                int hud_row = app.consoles.empty() ? 10 : 11;
-                int accounts_row = hud_row + 1;
-                int signout_row = hud_row + 2;
+                repeat_held(joystick, input);
+                const std::vector<SettingRow> rows = setting_rows(app);
+                const int last = static_cast<int>(rows.size()) - 1;
                 if (input.up)
                     app.settings_cursor = std::max(0, app.settings_cursor - 1);
                 if (input.down)
                     app.settings_cursor =
-                        std::min(signout_row, app.settings_cursor + 1);
+                        std::min(last, app.settings_cursor + 1);
                 // Leaving the row (or the screen, below) always disarms.
                 if (input.up || input.down) app.signout_armed = false;
-                if (input.a && app.settings_cursor == accounts_row) {
+                const SettingId row =
+                    rows[std::clamp(app.settings_cursor, 0, last)].id;
+                if (input.a && row == SettingId::Style) {
+                    open_styles(app, Scene::Settings);
+                    break;
+                }
+                if (input.a && row == SettingId::Look) {
+                    open_look(app, Scene::Settings);
+                    break;
+                }
+                if (input.a && row == SettingId::Accounts) {
                     app.accounts_cursor = 0;
                     app.remove_armed = false;
                     app.scene = Scene::Accounts;
                     break;
                 }
-                if (input.a && app.settings_cursor == signout_row) {
+                if (input.a && row == SettingId::SignOut) {
                     if (!app.signout_armed) {
                         app.signout_armed = true;
                     } else {
@@ -2875,52 +3726,52 @@ int main(int argc, char** argv) {
                     }
                 }
                 int direction = (input.right ? 1 : 0) - (input.left ? 1 : 0);
-                if (direction != 0 && app.settings_cursor != signout_row) {
-                    if (app.settings_cursor == 0)
-                        app.settings.quality =
-                            (app.settings.quality + direction + 3) % 3;
-                    else if (app.settings_cursor == 1)
-                        app.settings.mapping =
-                            (app.settings.mapping + direction + 2) % 2;
-                    else if (app.settings_cursor == 2)
-                        app.settings.vibration =
-                            (app.settings.vibration + direction +
-                             kVibrationLevels) %
-                            kVibrationLevels;
-                    else if (app.settings_cursor == 3) {
-                        app.settings.region =
-                            (app.settings.region + direction + 6) % 6;
-                        apply_region(app.settings);  // takes effect next request
-                    } else if (app.settings_cursor == 4)
-                        app.settings.language =
-                            (app.settings.language + direction + kLanguageCount) %
-                            kLanguageCount;
-                    else if (app.settings_cursor == 5)
-                        app.settings.volume = std::clamp(
-                            app.settings.volume + direction * 0.5f, 0.5f, 4.0f);
-                    else if (app.settings_cursor == 6)
-                        app.settings.smooth = !app.settings.smooth;
-                    else if (app.settings_cursor == 7)
-                        app.settings.sharpness =
-                            (app.settings.sharpness + direction + 4) % 4;
-                    else if (app.settings_cursor == 8)
-                        app.settings.deadzone =
-                            (app.settings.deadzone + direction +
-                             kDeadzoneLevels) %
-                            kDeadzoneLevels;
-                    else if (app.settings_cursor == 9)
-                        app.settings.nexus =
-                            (app.settings.nexus + direction + kNexusModes) %
-                            kNexusModes;
-                    // "Preferred source" only exists with a linked console;
-                    // Debug HUD sits right after it either way. Accounts and
-                    // Sign out are A-rows, handled above.
-                    else if (!app.consoles.empty() && app.settings_cursor == 10)
-                        app.settings.source =
-                            (app.settings.source + direction + 3) % 3;
-                    else if (app.settings_cursor == hud_row)
-                        app.settings.debug_hud = app.settings.debug_hud ? 0 : 1;
-                    save_settings(app.settings);
+                if (direction != 0) {
+                    Settings& set = app.settings;
+                    auto turn = [direction](int& value, int count) {
+                        value = (value + direction + count) % count;
+                    };
+                    switch (row) {
+                        case SettingId::Style:
+                            app.skin.step(direction);
+                            app.skin.notice("");
+                            break;
+                        case SettingId::UiLanguage: {
+                            int choice = set.ui_language + 1;  // 0: automatic
+                            turn(choice, kUiLanguages + 1);
+                            set.ui_language = choice - 1;
+                            apply_ui_language(set);
+                            break;
+                        }
+                        case SettingId::Quality: turn(set.quality, 3); break;
+                        case SettingId::Mapping: turn(set.mapping, 2); break;
+                        case SettingId::Vibration:
+                            turn(set.vibration, kVibrationLevels);
+                            break;
+                        case SettingId::Region:
+                            turn(set.region, 6);
+                            apply_region(set);  // takes effect next request
+                            break;
+                        case SettingId::Language:
+                            turn(set.language, kLanguageCount);
+                            break;
+                        case SettingId::Volume:
+                            set.volume = std::clamp(
+                                set.volume + direction * 0.5f, 0.5f, 4.0f);
+                            break;
+                        case SettingId::Pacing: set.smooth = !set.smooth; break;
+                        case SettingId::Sharpness: turn(set.sharpness, 4); break;
+                        case SettingId::Deadzone:
+                            turn(set.deadzone, kDeadzoneLevels);
+                            break;
+                        case SettingId::Nexus: turn(set.nexus, kNexusModes); break;
+                        case SettingId::Source: turn(set.source, 3); break;
+                        case SettingId::DebugHud: turn(set.debug_hud, 2); break;
+                        case SettingId::Look:
+                        case SettingId::Accounts:
+                        case SettingId::SignOut: break;  // A-rows, above
+                    }
+                    save_settings(set);
                 }
                 if (input.b || input.zl) {
                     app.signout_armed = false;
@@ -2971,6 +3822,11 @@ int main(int argc, char** argv) {
                 }
                 break;
             }
+
+            case Scene::Styles:
+            case Scene::Look:
+                update_skin_panel(app, input, joystick);
+                break;
 
 #ifdef GNX_NATIVE_STREAM
             case Scene::Stream: {
@@ -3072,6 +3928,7 @@ int main(int argc, char** argv) {
             app.engine->state() == stream::EngineState::Streaming;
         if (want_deko && !app.deko_active) {
             app.covers->drop_textures();  // textures die with the renderer
+            app.skin.drop_textures();
             app.gfx.suspend();
             if (app.engine->begin_deko_output()) {
                 app.deko_active = true;
@@ -3125,18 +3982,42 @@ int main(int argc, char** argv) {
 
         if (app.cursor != nav_cursor || app.tab != nav_tab ||
             app.console_cursor != nav_console ||
-            app.settings_cursor != nav_settings)
+            app.settings_cursor != nav_settings ||
+            app.filter_row * 1000 + app.filter_option != nav_filter ||
+            app.skin.panel_cursor() != nav_panel)
             app.ui_sound.play(1.0f);
 
         app.covers->pump();
         // A resolved name can change what the query matches, so re-filter.
         if (app.names->pump(app.games)) apply_filter(app);
+        // Over the video the app wears its own colours: a light style's dark
+        // text could not be read there.
+        static bool plain = false;
+        if (plain != (app.scene == Scene::Stream)) {
+            plain = !plain;
+            if (plain) Skin::plain_palette();
+            else app.skin.refresh_palette();
+        }
+        const Uint32 frame_at = SDL_GetTicks();
+        const float dt = std::min(0.1f, (frame_at - app.last_frame) / 1000.0f);
+        app.last_frame = frame_at;
         app.gfx.begin_frame();
         switch (app.scene) {
             case Scene::Splash: draw_splash(app); break;
             case Scene::SignIn: draw_signin(app); break;
             case Scene::LoadingLibrary: draw_loading(app); break;
-            case Scene::Library: draw_library(app); break;
+            case Scene::Library: draw_library(app, dt); break;
+            case Scene::Styles:
+                draw_library(app, dt);
+                app.hint_hits.clear();
+                app.skin.draw_styles(app.gfx);
+                break;
+            case Scene::Look:
+                draw_library(app, dt);
+                app.hint_hits.clear();
+                app.skin.draw_look(app.gfx);
+                break;
+            case Scene::Filters: draw_filters(app); break;
             case Scene::Detail: draw_detail(app); break;
             case Scene::SourcePicker: draw_source_picker(app); break;
             case Scene::Settings: draw_settings(app); break;
@@ -3148,6 +4029,10 @@ int main(int argc, char** argv) {
                 break;
             case Scene::Fatal: draw_fatal(app); break;
         }
+        // Only over the library: elsewhere it would cover what it says.
+        if (app.scene == Scene::Library || app.scene == Scene::Styles ||
+            app.scene == Scene::Look)
+            app.skin.draw_notice(app.gfx, dt);
         app.gfx.end_frame();
     }
 
@@ -3179,6 +4064,7 @@ int main(int argc, char** argv) {
     breadcrumb("webrtc shut down");
 #endif
     app.covers.reset();
+    app.skin.drop_textures();
     app.names.reset();
     breadcrumb("covers stopped");
     // Every libcurl handle has to be gone before socketExit(). A handle keeps

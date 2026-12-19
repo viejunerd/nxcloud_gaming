@@ -61,8 +61,9 @@ void draw_qr(gfx::Gfx& gfx, const std::string& text,
     const int y0 = destination.y + (destination.h - side) / 2;
 
     // Light plate first, quiet zone included: it is part of the code, and the
-    // app's own background is far too dark to scan against.
-    gfx.fill({x0, y0, side, side}, gfx::kText);
+    // app's own background is far too dark to scan against. Never the
+    // palette's colours: a light theme would turn the code inside out.
+    gfx.fill({x0, y0, side, side}, {255, 255, 255});
 
     const int inset = kQuietZone * scale;
     for (int y = 0; y < size; ++y) {
@@ -77,7 +78,7 @@ void draw_qr(gfx::Gfx& gfx, const std::string& text,
             if (run > 0) {
                 gfx.fill({x0 + inset + (x - run) * scale,
                           y0 + inset + y * scale, run * scale, scale},
-                         gfx::kBg);
+                         {10, 13, 18});
                 run = 0;
             }
         }
