@@ -17,6 +17,7 @@ namespace gnx {
 
 const char* const kUiLanguageCodes[kUiLanguages] = {"en", "es"};
 const char* const kUiLanguageNames[kUiLanguages] = {"English", "Español"};
+const char* const kUiLanguageLocales[kUiLanguages] = {"en-US", "es-ES"};
 
 namespace {
 
@@ -71,6 +72,8 @@ int system_language() {
     }();
     return language;
 }
+
+int ui_language() { return g_language.load(std::memory_order_relaxed); }
 
 void set_ui_language(int language) {
     g_language.store(language, std::memory_order_relaxed);

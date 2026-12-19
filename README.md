@@ -30,6 +30,10 @@ only the old `.nro` has to be deleted by hand.
   covers the **whole xCloud catalog** — titles you cannot stream yet are
   flagged with what they need (Game Pass, ad-supported), and a game that is
   not on xCloud at all says so instead of "nothing found"
+- **Game pages** with the store's description, screenshots and US price, and
+  **how long you have played** each game. The last one waits first in the list.
+- **Random game** out of what is listed, filters included.
+- The screen stays on while you play.
 - **Browse tab** to sort and filter the library like xbox.com: recently added,
   release date, title, popularity or price; by genre, availability,
   subscription, players, input, age rating, price, technical features,
@@ -71,8 +75,9 @@ only the old `.nro` has to be deleted by hand.
 
 | Context | Buttons |
 | --- | --- |
-| Library | Left stick / d-pad move (hold to scroll) · **A** open · **X** favorite · **Y** search · **L** / **R** tabs · **-** sort & filter · **ZR** refresh · **ZL** settings · **+** exit |
-| Styles | Press either **stick** for the next style · right stick turns the selected case · touch works everywhere |
+| Library | Left stick / d-pad move (hold to scroll) · **A** open · **X** favorite · **Y** search · **L** / **R** tabs · **-** sort & filter · **left stick press** random game · **ZR** refresh · **ZL** settings · **+** exit |
+| Styles | Press the **right stick** for the next style · right stick turns the selected case · touch works everywhere |
+| Game page | D-pad buttons and screenshots · **A** select · **X** favorite · **Y** full description · **B** back |
 | Sort & filter | D-pad move · **A** pick · **X** clear filters · **B** back |
 | Settings | Style, colours & fonts, language, stream quality, button layout and the rest · **◀ ▶** change · **A** open |
 | In stream | Xbox controls mapped from the Switch pad · hold **-** + **+** to quit |

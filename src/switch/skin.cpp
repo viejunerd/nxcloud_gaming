@@ -1206,7 +1206,7 @@ void Skin::draw_styles(gfx::Gfx& gfx) {
         rows.push_back(std::move(row));
     }
     panel_cursor_ = &styles_cursor_;
-    draw_panel(gfx, "Styles", tr("Press a stick in the library to go through the ones in the cycle"), rows, styles_cursor_, styles_first_,
+    draw_panel(gfx, "Styles", tr("Press the right stick in the library to go through the ones in the cycle"), rows, styles_cursor_, styles_first_,
                {{"A", "Use"}, {"‹ ›", "In the cycle"}, {"X", "Copy to SD"}, {"Y", "Reload"}, {"B", "Back"}});
 }
 

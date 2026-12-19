@@ -245,4 +245,89 @@ void fetch_names(Http& http, const std::vector<Game*>& games,
     }
 }
 
+namespace {
+
+// A string of the JSON, or "" when it isn't there or is null.
+std::string text_at(const json& object, const char* key) {
+    auto found = object.find(key);
+    return found != object.end() && found->is_string()
+               ? found->get<std::string>()
+               : "";
+}
+
+// Line ends as \n, no trailing spaces, and never two blank lines in a row.
+std::string tidy(const std::string& text) {
+    std::string out;
+    for (char c : text) {
+        if (c == '\r') continue;
+        if (c == '\t') c = ' ';
+        if (c == '\n') {
+            while (!out.empty() && out.back() == ' ') out.pop_back();
+            if (out.empty() ||
+                (out.size() > 1 && out.compare(out.size() - 2, 2, "\n\n") == 0))
+                continue;
+        }
+        out += c;
+    }
+    while (!out.empty() && (out.back() == '\n' || out.back() == ' '))
+        out.pop_back();
+    return out;
+}
+
+}  // namespace
+
+bool fetch_store_page(Http& http, const std::string& product_id,
+                      StorePage& page, const std::string& market,
+                      const std::string& language) {
+    HttpResponse response = http.get(
+        "https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds=" +
+        product_id + "&market=" + market + "&languages=" + language +
+        (language == "en-US" ? "" : ",en-US") + "&fieldsTemplate=Details");
+    if (!response.ok()) return false;
+    const json parsed = json::parse(response.body, nullptr, false);
+    if (!parsed.is_object()) return false;
+    const json products = parsed.value("Products", json::array());
+    if (!products.is_array() || products.empty() ||
+        !products.front().is_object())
+        return false;
+    const json localized =
+        products.front().value("LocalizedProperties", json::array());
+    if (!localized.is_array() || localized.empty() ||
+        !localized.front().is_object())
+        return false;
+    const json& properties = localized.front();
+
+    page.description = tidy(text_at(properties, "ProductDescription"));
+    if (page.description.empty())
+        page.description = tidy(text_at(properties, "ShortDescription"));
+    const json images = properties.value("Images", json::array());
+    // The same ones are listed for each platform, as "Xbox/6" or "Desktop/6":
+    // once each, in the order of their numbers.
+    std::vector<std::pair<int, std::string>> shots;
+    if (images.is_array())
+        for (const json& image : images) {
+            if (!image.is_object() ||
+                text_at(image, "ImagePurpose") != "Screenshot")
+                continue;
+            std::string uri = text_at(image, "Uri");
+            if (uri.compare(0, 2, "//") == 0) uri = "https:" + uri;
+            if (uri.compare(0, 8, "https://") != 0) continue;
+            const std::string place = text_at(image, "ImagePositionInfo");
+            const size_t slash = place.find('/');
+            shots.push_back({slash == std::string::npos
+                                 ? 1000
+                                 : std::atoi(place.c_str() + slash + 1),
+                             uri});
+        }
+    std::stable_sort(shots.begin(), shots.end(),
+                     [](const auto& a, const auto& b) {
+                         return a.first < b.first;
+                     });
+    for (const auto& [place, uri] : shots)
+        if (std::find(page.screenshots.begin(), page.screenshots.end(), uri) ==
+            page.screenshots.end())
+            page.screenshots.push_back(uri);
+    return true;
+}
+
 }  // namespace gnx

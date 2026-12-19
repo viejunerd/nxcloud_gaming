@@ -315,8 +315,8 @@ inline constexpr std::pair<const char*, const char*> kSpanish[] = {
     // Settings
     {"How the library looks: shelves, carousels, grids, lists. A opens the",
      "Cómo se ve la biblioteca: estanterías, carruseles, cuadrículas, listas."},
-    {"whole list. In the library, press a stick to go through them.",
-     "A abre la lista completa. En la biblioteca, pulsa un stick para cambiar."},
+    {"whole list. In the library, press the right stick for the next one.",
+     "A abre la lista. En la biblioteca, pulsa el stick derecho para cambiar."},
     {"Colours & fonts", "Colores y fuentes"},
     {"Customize", "Personalizar"},
     {"Change the style's colours, font, glass and 3D cases, seeing the",
@@ -498,8 +498,8 @@ inline constexpr std::pair<const char*, const char*> kSpanish[] = {
 
     // Styles
     {"Styles", "Estilos"},
-    {"Press a stick in the library to go through the ones in the cycle",
-     "En la biblioteca, un stick pasa por los que están en rotación"},
+    {"Press the right stick in the library to go through the ones in the cycle",
+     "En la biblioteca, el stick derecho pasa por los que están en rotación"},
     {"Use", "Usar"},
     {"In the cycle", "En rotación"},
     {"Not in the cycle", "Fuera de rotación"},
@@ -731,6 +731,22 @@ inline constexpr std::pair<const char*, const char*> kSpanish[] = {
      "profundo."},
     {"A vertical list over a deep blue gradient and slow ribbons of light.",
      "Una lista vertical sobre un degradado azul con cintas de luz lentas."},
+
+    // The game page, play time and a random game
+    {"Continue", "Seguir jugando"},
+    {"Random", "Al azar"},
+    {"Another game", "Otro juego"},
+    {"No game here to choose from", "Aquí no hay juegos para elegir"},
+    {"Description", "Descripción"},
+    {"Scroll", "Desplazar"},
+    {"Loading the store page...", "Cargando la ficha de la tienda..."},
+    {"Free in the store", "Gratis en la tienda"},
+    {"US store: {}", "Tienda de EE. UU.: {}"},
+    {"US store: {}, was {}", "Tienda de EE. UU.: {}, antes {}"},
+    {"Played {}", "Jugado {}"},
+    {"today", "hoy"},
+    {"yesterday", "ayer"},
+    {"{} days ago", "hace {} días"},
 };
 
 }  // namespace gnx

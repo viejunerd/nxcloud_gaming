@@ -62,7 +62,8 @@ const Covers::Image* Covers::ready(const std::string& key) {
 }
 
 const Covers::Image* Covers::picture(const std::string& key,
-                                     const std::string& url, bool first) {
+                                     const std::string& url, bool first,
+                                     bool keep) {
     auto found = entries_.find(key);
     if (found != entries_.end()) {
         found->second.used = frame_;
@@ -80,7 +81,7 @@ const Covers::Image* Covers::picture(const std::string& key,
     }
     for (const Done& done : done_)
         if (done.key == key) return nullptr;  // uploaded by a coming pump()
-    jobs_.push_back({key, url, first, frame_, false});
+    jobs_.push_back({key, url, first, keep, frame_, false});
     wake_.notify_one();
     return nullptr;
 }
@@ -154,8 +155,9 @@ void Covers::drop_textures() {
 std::vector<char> Covers::bytes_of(Http& http, const Job& job) {
     const std::string path = cache_dir_ + "/" + job.key + ".img";
     std::vector<char> bytes;
-    std::ifstream cached(path, std::ios::binary);
-    if (cached) {
+    std::ifstream cached;
+    if (job.keep) cached.open(path, std::ios::binary);
+    if (cached.is_open()) {
         bytes.assign(std::istreambuf_iterator<char>(cached), {});
         if (!bytes.empty()) return bytes;
     }
@@ -163,8 +165,11 @@ std::vector<char> Covers::bytes_of(Http& http, const Job& job) {
         HttpResponse response = http.get(job.url);
         if (response.ok() && !response.body.empty()) {
             bytes.assign(response.body.begin(), response.body.end());
-            std::ofstream out(path, std::ios::binary | std::ios::trunc);
-            out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+            if (job.keep) {
+                std::ofstream out(path, std::ios::binary | std::ios::trunc);
+                out.write(bytes.data(),
+                          static_cast<std::streamsize>(bytes.size()));
+            }
         }
     } catch (const std::exception&) {
         // Leave bytes empty; pump() keeps the miss.

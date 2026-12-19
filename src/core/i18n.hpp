@@ -13,6 +13,8 @@ constexpr int kUiLanguages = 2;
 extern const char* const kUiLanguageCodes[kUiLanguages];  // "en", "es"
 extern const char* const kUiLanguageNames[kUiLanguages];  // in themselves
 
+extern const char* const kUiLanguageLocales[kUiLanguages];  // "en-US", "es-ES"
+
 // From "es", "es-419", "es_ES.UTF-8"...; English for any other language.
 int ui_language_of(const std::string& code);
 // The console's language, asked of the system once.
@@ -20,6 +22,7 @@ int system_language();
 
 // Safe to call while other threads translate.
 void set_ui_language(int language);
+int ui_language();  // the one in use
 
 const char* tr(const char* text);
 std::string tr(const std::string& text);

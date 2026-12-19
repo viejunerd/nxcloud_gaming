@@ -1,0 +1,45 @@
+#pragma once
+
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+
+#include "../core/catalog.hpp"
+
+namespace gnx {
+
+// What the store says about a game (its description and screenshots), asked
+// for when the game is opened, off the UI thread. Kept while the app runs.
+class StorePages {
+public:
+    StorePages();
+    ~StorePages();
+
+    // Fetches the page unless it is here already; one that failed is tried
+    // again. `locale` is the language to have it in, "es-ES".
+    void open(const std::string& product_id, const std::string& locale);
+
+    enum class State { None, Loading, Ready, Failed };
+    // The page when it is Ready: good for as long as this object is.
+    State state(const std::string& product_id, const std::string& locale,
+                const StorePage** page);
+
+private:
+    struct Entry {
+        State state = State::None;
+        StorePage page;
+    };
+    void worker();
+
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    std::unordered_map<std::string, Entry> entries_;  // "es-ES/9NBLGG..."
+    std::string wanted_;  // the only one worth fetching: the last opened
+    std::atomic<bool> quit_{false};
+    std::thread thread_;
+};
+
+}  // namespace gnx

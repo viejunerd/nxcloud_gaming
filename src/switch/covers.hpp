@@ -29,9 +29,10 @@ public:
 
     // The picture if it is ready, nullptr otherwise (and it is fetched).
     // `key` names it in the cache: the same picture at two sizes needs two.
-    // Good until the next pump(). `first` puts it ahead of the others.
+    // Good until the next pump(). `first` puts it ahead of the others; without
+    // `keep` it isn't saved on the card.
     const Image* picture(const std::string& key, const std::string& url,
-                         bool first = false);
+                         bool first = false, bool keep = true);
     SDL_Texture* get(const std::string& title_id, const std::string& url) {
         const Image* image = picture(title_id, url);
         return image ? image->texture : nullptr;
@@ -54,7 +55,7 @@ private:
     };
     struct Job {
         std::string key, url;
-        bool first = false;
+        bool first = false, keep = true;
         unsigned wanted = 0;  // the last frame that asked for it
         bool running = false;
     };

@@ -35,11 +35,11 @@ def between(source, start, end):
 
 
 def used():
-    main, skin, browse, engine = (read(p) for p in (
+    main, skin, browse, log, engine = (read(p) for p in (
         "src/switch/main.cpp", "src/switch/skin.cpp", "src/core/browse.cpp",
-        "src/switch/stream/engine.cpp"))
+        "src/core/play_log.cpp", "src/switch/stream/engine.cpp"))
     texts = set()
-    for source in (main, skin, browse):
+    for source in (main, skin, browse, log):
         for call in re.findall(r"\btrf?\(\s*" + LITERALS + "[,)]", source):
             texts.add(join(call))
         for one, many in re.findall(
@@ -57,7 +57,7 @@ def used():
     # Hints: {"key", "label"}
     for source in (main, skin):
         for label in re.findall(
-                r'\{"(?:[ABXYLR+\-−]|L R|Z[LR]|[◀‹] [▶›])",\s*([^{}]*?)[,}]', source):
+                r'\{"(?:[ABXYLR+\-−]|L R|LS|Z[LR]|[◀‹▲] [▶›▼])",\s*([^{}]*?)[,}]', source):
             texts |= set(re.findall(r'"([^"]*)"', label))
     rows = between(main, "setting_rows(const App& app) {", "\n}\n")
     rows += between(skin, "Skin::look_rows() const {", "\n}\n")

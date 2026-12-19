@@ -89,6 +89,18 @@ void fetch_names(Http& http, std::vector<Game>& games,
                  const std::string& market = "US",
                  const std::string& language = "en-US");
 
+// What the store's page of a game says.
+struct StorePage {
+    std::string description;  // paragraphs apart by a blank line
+    std::vector<std::string> screenshots;  // add ?w= to ask for a size
+};
+
+// One product, in `language` or in English if it isn't in that one. False if
+// it could not be had.
+bool fetch_store_page(Http& http, const std::string& product_id,
+                      StorePage& page, const std::string& market = "US",
+                      const std::string& language = "en-US");
+
 // An Xbox console linked to the account, streamable over xHome (remote play).
 struct HomeConsole {
     std::string server_id;     // target for GssvSession::start_home
