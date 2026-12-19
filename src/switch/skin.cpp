@@ -124,7 +124,7 @@ u32 color_of_hex(std::string text) {
                      static_cast<u8>(v));
 }
 
-// ---- nx2-flow's buttons, for what green-nx does -----------------------------
+// ---- nx2-flow's buttons, for what this app does -----------------------------
 
 // Where a style puts a button stays the style's; these are the app's actions
 // in place of the ones only a NUP loader has. Safe to run twice.
@@ -166,7 +166,7 @@ void adapt(Style& style) {
             b.w += 40;
         }
         favorite = favorite || b.action == "favorite";
-        if (b.text == "nx2") b.text = "nx";
+        if (b.text == "nx2") b.text = "NX";
     }
     for (Flow::StylePill& p : style.pills) {
         bool shout = p.label.size() > 1 && std::isupper(
@@ -277,7 +277,7 @@ void Skin::read_styles() {
     classic.id = kClassic;
     classic.name = "Classic";
     classic.builtin = true;
-    classic.description = "green-nx's own grid: two rows of covers, the tabs "
+    classic.description = "NXCloud Gaming's own grid: two rows of covers, the tabs "
                           "over them.";
     styles_.push_back(std::move(classic));
     for (Style& style : found) {

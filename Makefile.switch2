@@ -9,12 +9,12 @@ endif
 
 include $(DEVKITPRO)/libounce/switch2_rules
 
-APP_TITLE   := green-nx (Switch 2)
+APP_TITLE   := NXCloud Gaming
 APP_AUTHOR  := rmrf404 / David Kalil Braga
-APP_VERSION := 1.1.0
+APP_VERSION := 1.1.1
 APP_ICON    := icon.jpg
 
-TARGET   := green-nx-switch2
+TARGET   := nxcloud-gaming-switch2
 BUILD    := build-switch2
 SOURCES  := src/core src/switch src/switch/styles vendor vendor/quickjs
 INCLUDES := src vendor vendor/quickjs deps/shim/include

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 // The library's styles: which one is in use, how the user changed its look, and drawing the library as it says. The styles
-// and their engine (styles/) are nx2-flow's; this is what nx2-flow's menu/source/app.cpp does with them, for green-nx's games,
+// and their engine (styles/) are nx2-flow's; this is what nx2-flow's menu/source/app.cpp does with them, for this app's games,
 // tabs and buttons.
 //
-// "Classic" is green-nx's own grid, drawn by main.cpp: here it is only a name and a look (its colours).
+// "Classic" is this app's own grid, drawn by main.cpp: here it is only a name and a look (its colours).
 #pragma once
 
 #include <functional>

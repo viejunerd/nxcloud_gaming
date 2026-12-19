@@ -1,5 +1,7 @@
 #include "engine.hpp"
 
+#include "../../core/data_dir.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -155,10 +157,11 @@ void Engine::start_common(const std::string& title_id, QualityTier tier,
         if (log_file_) std::fclose(log_file_);
 #ifdef __SWITCH__
         // Keep the previous session's log: rotate instead of overwrite.
-        std::remove("sdmc:/switch/green-nx/stream-log-prev.txt");
-        std::rename("sdmc:/switch/green-nx/stream-log.txt",
-                    "sdmc:/switch/green-nx/stream-log-prev.txt");
-        log_file_ = std::fopen("sdmc:/switch/green-nx/stream-log.txt", "w");
+        const std::string log_path = data_dir() + "/stream-log.txt";
+        const std::string previous = data_dir() + "/stream-log-prev.txt";
+        std::remove(previous.c_str());
+        std::rename(log_path.c_str(), previous.c_str());
+        log_file_ = std::fopen(log_path.c_str(), "w");
         // Logging is diagnostic and must not stall the sole RTP socket pump.
         // A synchronous fflush for the once-per-second audio line was enough
         // to produce a small regular video hitch on SD cards. Keep the session
@@ -176,7 +179,7 @@ void Engine::start_common(const std::string& title_id, QualityTier tier,
     const char* tier_name = tier == QualityTier::P720      ? "720p/android"
                             : tier == QualityTier::P1080   ? "1080p/windows"
                                                            : "1080pHQ/tizen";
-    log("green-nx v" GNX_VERSION " | stream start: " + title_id + " | tier " +
+    log("NXCloud Gaming v" GNX_VERSION " | stream start: " + title_id + " | tier " +
         tier_name +
         (pacing_ == VideoPacing::Smooth ? " | pacing smooth" : ""));
     quit_ = false;

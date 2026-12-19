@@ -89,10 +89,10 @@ public:
     SDL_Texture* texture_from_memory(const void* data, size_t size);
     void draw_texture(SDL_Texture* texture, const SDL_Rect& destination);
 
-    // The app's logo: whole (made for 220 px), and its shape alone in one
-    // colour (made for 44 px).
+    // The app's logo: whole (made for 360 px), and a plain one for small sizes
+    // (made for 44 px).
     void logo(const SDL_Rect& rect, Uint8 alpha = 255);
-    void logo_mark(const SDL_Rect& rect, Color color);
+    void logo_small(const SDL_Rect& rect);
 
     // Simple pulsing loading dot row.
     void spinner(int cx, int y, Uint32 ticks);
@@ -122,7 +122,7 @@ private:
 
     void drop_logo();
     SDL_Texture* logo_ = nullptr;
-    SDL_Texture* logo_mark_ = nullptr;
+    SDL_Texture* logo_small_ = nullptr;
 };
 
 }  // namespace gnx::gfx

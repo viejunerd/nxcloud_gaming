@@ -29,20 +29,20 @@ jobs:
       - name: Build WebRTC deps (libpeer/srtp/usrsctp/mbedtls)
         run: bash deps/build-switch.sh
 
-      - name: Build green-nx.nro
+      - name: Build nxcloud-gaming.nro
         run: docker run --rm -v "$PWD":/src -w /src devkitpro/devkita64 make
 
       - name: Verify Switch 1 NRO
         run: |
-          test -s green-nx.nro
-          ls -lh green-nx.nro
+          test -s nxcloud-gaming.nro
+          ls -lh nxcloud-gaming.nro
 
       - name: Upload Switch 1 NRO
         uses: actions/upload-artifact@v4
         with:
           name: release-switch1-nro
           if-no-files-found: error
-          path: green-nx.nro
+          path: nxcloud-gaming.nro
 
   switch2:
     name: Nintendo Switch 2 (.nro)
@@ -92,7 +92,7 @@ jobs:
       - name: Build WebRTC deps for Switch 2 (libpeer/srtp/usrsctp/mbedtls)
         run: bash deps/build-switch2.sh --in-place
 
-      - name: Build green-nx-switch2.nro
+      - name: Build nxcloud-gaming-switch2.nro
         run: |
           set -eo pipefail
           export PATH="$DEVKITPRO/tools/bin:$DEVKITA64/bin:$PATH"
@@ -101,16 +101,16 @@ jobs:
       - name: Verify Switch 2 NRO & link map
         run: |
           set -euo pipefail
-          python3 tools/verify_switch2_package.py green-nx-switch2.nro \
-            --link-map build-switch2/green-nx-switch2.map
-          ls -lh green-nx-switch2.nro
+          python3 tools/verify_switch2_package.py nxcloud-gaming-switch2.nro \
+            --link-map build-switch2/nxcloud-gaming-switch2.map
+          ls -lh nxcloud-gaming-switch2.nro
 
       - name: Upload Switch 2 NRO
         uses: actions/upload-artifact@v4
         with:
           name: release-switch2-nro
           if-no-files-found: error
-          path: green-nx-switch2.nro
+          path: nxcloud-gaming-switch2.nro
 
   release:
     name: Publish GitHub Release
@@ -139,9 +139,9 @@ jobs:
           fi
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
           cd release_staging
-          test -s green-nx.nro
-          test -s green-nx-switch2.nro
-          sha256sum green-nx.nro green-nx-switch2.nro > SHA256SUMS.txt
+          test -s nxcloud-gaming.nro
+          test -s nxcloud-gaming-switch2.nro
+          sha256sum nxcloud-gaming.nro nxcloud-gaming-switch2.nro > SHA256SUMS.txt
           ls -lh
           cat SHA256SUMS.txt
 
@@ -149,11 +149,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          name: "green-nx ${{ env.RELEASE_TAG }}"
+          name: "NXCloud Gaming ${{ env.RELEASE_TAG }}"
           body: |
             ## Downloads
-            - **Nintendo Switch 2**: `green-nx-switch2.nro` (compatible with `hbmenu` / `ounce-hbmenu` and `kaiHEN`)
-            - **Nintendo Switch 1**: `green-nx.nro`
+            - **Nintendo Switch 2**: `nxcloud-gaming-switch2.nro` (compatible with `hbmenu` / `ounce-hbmenu` and `kaiHEN`)
+            - **Nintendo Switch 1**: `nxcloud-gaming.nro`
             - **Checksums**: `SHA256SUMS.txt`
 
             ## Credits
@@ -163,6 +163,6 @@ jobs:
           draft: false
           prerelease: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease == true }}
           files: |
-            release_staging/green-nx.nro
-            release_staging/green-nx-switch2.nro
+            release_staging/nxcloud-gaming.nro
+            release_staging/nxcloud-gaming-switch2.nro
             release_staging/SHA256SUMS.txt

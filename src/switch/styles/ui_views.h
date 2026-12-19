@@ -2,7 +2,7 @@
 
 // What the styles draw with. The declarations are nx2-flow's (menu/source/ui_canvas.h and ui_views.h,
 // https://github.com/Olmectron/nx2-flow), so that its style engine (style.cpp) builds here as it is; what is behind them is
-// green-nx's own: nx2-flow draws in software or with its own GLES shaders, here everything goes through the SDL renderer the
+// this app's own: nx2-flow draws in software or with its own GLES shaders, here everything goes through the SDL renderer the
 // rest of the app uses (canvas.cpp, cases.cpp).
 //
 // Everything is placed on nx2-flow's 1280x720 panel, the size its styles are written for, and drawn at 1920x1080.

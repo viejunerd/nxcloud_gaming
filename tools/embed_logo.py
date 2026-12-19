@@ -3,7 +3,7 @@
     python tools/embed_logo.py           (regenerate it)
     python tools/embed_logo.py --check   (verify it matches assets/)
 
-The pictures are assets/logo.svg and assets/logo-mark.svg, rendered at the size
+The pictures are assets/logo-full.png and assets/logo-small.png, at the size
 they are drawn at, so that they stay sharp.
 """
 import sys
@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "src" / "switch" / "logo_png.h"
-PICTURES = {"kLogoPng": "logo-220.png", "kLogoMarkPng": "logo-mark-44.png"}
+PICTURES = {"kLogoPng": "logo-360.png", "kLogoSmallPng": "logo-small-44.png"}
 
 
 def build():

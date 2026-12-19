@@ -1,4 +1,4 @@
-// PC test harness for the green-nx core: sign in and list playable games
+// PC test harness for the NXCloud Gaming core: sign in and list playable games
 // from the terminal, before any Switch code exists.
 
 #include <algorithm>
@@ -18,7 +18,7 @@ namespace {
 
 std::string token_store_path() {
     const char* home = std::getenv("HOME");
-    return std::string(home ? home : ".") + "/.green-nx-tokens.json";
+    return std::string(home ? home : ".") + "/.nxcloud-tokens.json";
 }
 
 int cmd_login(gnx::XboxAuth& auth) {
@@ -244,7 +244,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     std::printf(
-        "usage: greennx <login|logout|whoami|games|ids|search <QUERY>|"
+        "usage: nxcloud <login|logout|whoami|games|ids|search <QUERY>|"
         "stream-test <TITLEID> [--ads]>\n");
     return 2;
 }

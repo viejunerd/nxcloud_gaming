@@ -1,4 +1,4 @@
-// green-nx: Xbox Cloud Gaming for the Nintendo Switch.
+// NXCloud Gaming: Xbox Cloud Gaming for the Nintendo Switch.
 //
 // SDL2 frontend: splash -> device-code sign-in -> game library grid with box
 // art and search -> native WebRTC streaming (see src/switch/stream/).
@@ -29,6 +29,7 @@
 #include "../core/auth.hpp"
 #include "../core/browse.hpp"
 #include "../core/catalog.hpp"
+#include "../core/data_dir.hpp"
 #include "../core/i18n.hpp"
 #include "covers.hpp"
 #include "gfx.hpp"
@@ -45,21 +46,14 @@ using namespace gnx;
 
 namespace {
 
-#ifdef __SWITCH__
-constexpr const char* kDataDir = "sdmc:/switch/green-nx";
-#else
-const std::string kDataDirStr = std::string(getenv("HOME")) + "/.green-nx";
-const char* kDataDir = kDataDirStr.c_str();
-#endif
-
 std::string data_path(const char* leaf) {
-    return std::string(kDataDir) + "/" + leaf;
+    return data_dir() + "/" + leaf;
 }
 
 // ---- Accounts -------------------------------------------------------------
 // More than one person can use the same console, so each signed-in account
 // owns a directory under users/ holding its tokens and its cached library:
-//   sdmc:/switch/green-nx/users/<id>/{tokens,games,consoles,favorites,history,
+//   sdmc:/switch/nxcloud-gaming/users/<id>/{tokens,games,consoles,favorites,history,
 //                                     browse}.json
 // Device-wide state (settings, box art, logs) stays at the root, so switching
 // accounts keeps the console's own preferences and never re-downloads covers.
@@ -77,7 +71,7 @@ std::string g_active_account = "u1";
 std::string g_signin_return_account;
 
 std::string account_dir(const std::string& id) {
-    return std::string(kDataDir) + "/users/" + id;
+    return data_dir() + "/users/" + id;
 }
 
 // Path to a file owned by the active account (vs. data_path = device-wide).
@@ -91,7 +85,7 @@ const char* const kAccountFiles[] = {"tokens.json", "games.json",
                                      "history.json", "browse.json"};
 
 void make_account_dir(const std::string& id) {
-    mkdir((std::string(kDataDir) + "/users").c_str(), 0755);
+    mkdir((data_dir() + "/users").c_str(), 0755);
     mkdir(account_dir(id).c_str(), 0755);
 }
 
@@ -1034,12 +1028,11 @@ void draw_focus_frames(App& app, const SDL_Rect& r) {
                   {gfx::kFocus.r, gfx::kFocus.g, gfx::kFocus.b, 38}, 8);
 }
 
-// Header: 44x44 accent square with the logo + wordmark, top-left inside margins.
+// Header: the small logo + wordmark, top-left inside margins.
 void draw_header(App& app) {
     SDL_Rect logo = {kMargin, 48, 44, 44};
-    app.gfx.fill(logo, gfx::kAccent);
-    app.gfx.logo_mark(logo, gfx::kOnAccent);
-    app.gfx.text("green-nx", logo.x + 64, logo.y + 4, gfx::FontSize::Note,
+    app.gfx.logo_small(logo);
+    app.gfx.text("NXCloud Gaming", logo.x + 64, logo.y + 4, gfx::FontSize::Note,
                  gfx::kText);
 }
 
@@ -1079,17 +1072,15 @@ void draw_cover_fallback(App& app, const Game& game, const SDL_Rect& rect,
 
 void draw_splash(App& app) {
     Uint32 elapsed = SDL_GetTicks() - app.scene_started;
-    // The logo fades in as it rises into place, then the name under it.
+    // The logo, which has the name in it, fades in as it rises into place.
     float in = std::min(elapsed / 300.0f, 1.0f);
-    app.gfx.logo({gfx::kWidth / 2 - 110,
-                  252 + static_cast<int>(24 * (1.0f - in) * (1.0f - in)), 220,
-                  220},
+    app.gfx.logo({gfx::kWidth / 2 - 180,
+                  240 + static_cast<int>(24 * (1.0f - in) * (1.0f - in)), 360,
+                  360},
                  static_cast<Uint8>(255 * in));
     if (elapsed > 300) {
-        app.gfx.text_centered("green-nx", gfx::kWidth / 2, 500,
-                              gfx::FontSize::Huge, gfx::kText);
         app.gfx.text_centered(tr("Xbox Cloud Gaming for Nintendo Switch"),
-                              gfx::kWidth / 2, 632, gfx::FontSize::Note,
+                              gfx::kWidth / 2, 648, gfx::FontSize::Note,
                               gfx::kTextDim);
     }
     // The bar IS the boot indicator: no spinner (card 1b).
@@ -2648,9 +2639,11 @@ int draw_error_card(App& app, const SDL_Rect& card, const char* title,
         y += 52;
     }
     if (show_log_path) {
+        std::string log_file = data_path("stream-log.txt");
+        log_file.erase(0, log_file.find('/'));  // without the "sdmc:"
         SDL_Rect log = {card.x + 48, y, card.w - 96, 56};
         app.gfx.fill(log, gfx::kSurface);
-        app.gfx.text(trf("log: {}", "/switch/green-nx/stream-log.txt"), log.x + 24,
+        app.gfx.text(trf("log: {}", log_file), log.x + 24,
                      log.y + 12, gfx::FontSize::Small, gfx::kTextDim);
         y += 76;
     }
@@ -2802,7 +2795,7 @@ void draw_stream(App& app, SDL_Joystick* joystick) {
 // reading. Keep the full text on the SD card as well.
 void log_fatal(const std::string& message) {
 #ifdef __SWITCH__
-    if (FILE* f = std::fopen("sdmc:/switch/green-nx/error-log.txt", "a")) {
+    if (FILE* f = std::fopen(data_path("error-log.txt").c_str(), "a")) {
         std::fprintf(f, "%s\n", message.c_str());
         std::fclose(f);
     }
@@ -3288,8 +3281,6 @@ int main(int argc, char** argv) {
     romfsInit();  // shaders
 #endif
 #endif
-    mkdir(kDataDir, 0755);
-
     App app;
     if (!app.gfx.init()) return 1;
     app.ui_sound.init();  // menu navigation ticks (best-effort; ignored on fail)
@@ -3301,7 +3292,7 @@ int main(int argc, char** argv) {
     app.auth->set_abort_flag(&app.abort_http);
     app.settings = load_settings();
     apply_ui_language(app.settings);
-    app.skin.load(kDataDir);
+    app.skin.load(data_dir());
     app.favorites = load_id_list("favorites.json");
     app.history = load_id_list("history.json");
     app.browse = load_browse_state();
@@ -4041,7 +4032,7 @@ int main(int argc, char** argv) {
     // takeover launch artifact, press HOME).
     auto breadcrumb = [](const char* step) {
 #ifdef __SWITCH__
-        FILE* f = std::fopen("sdmc:/switch/green-nx/exit-log.txt", "a");
+        FILE* f = std::fopen(data_path("exit-log.txt").c_str(), "a");
         if (f) { std::fprintf(f, "%s\n", step); std::fclose(f); }
 #else
         (void)step;

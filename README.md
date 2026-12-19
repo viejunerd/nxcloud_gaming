@@ -1,6 +1,6 @@
-<p align="center"><img src="assets/logo.png" width="160" alt="green-nx logo"></p>
+<p align="center"><img src="assets/logo.png" width="220" alt="NXCloud Gaming logo"></p>
 
-# green-nx
+# NXCloud Gaming
 
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20this%20project-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/davidkalil10)
 
@@ -9,6 +9,12 @@ Switch and Nintendo Switch 2** (homebrew). Sign in with your Microsoft account
 and stream your Game Pass library natively — WebRTC connection, hardware H.264
 decoding and GPU rendering are all done on the console, with no companion apps
 or PCs involved.
+
+It is based on [green-nx](https://github.com/rmrf404/green-nx) and its
+[Switch 2 port](https://github.com/davidkalil10/green-nx_switch-2), and was
+called that until version 1.1.0. Coming from there, the app moves its folder on
+the SD card to the new name by itself (sign-in, favorites and settings stay);
+only the old `.nro` has to be deleted by hand.
 
 **Fully working:** sign-in, game library with box art and search, and smooth
 720p / 1080p / 1080p HQ streaming with audio and full controller input.
@@ -29,7 +35,7 @@ or PCs involved.
   subscription, players, input, age rating, price, technical features,
   language and accessibility
 - **26 library styles**: 3D shelves, cover flow, carousels, grids, lists, glass
-  and pixel-art cartridges, or the classic green-nx grid — each with its
+  and pixel-art cartridges, or the classic grid — each with its
   colours, font, glass and 3D cases to change, plus styles of your own from the
   SD card (see [Styles](#styles))
 - **English and Spanish** menus: the console's language by default, or the one
@@ -45,7 +51,7 @@ or PCs involved.
 ## Requirements
 
 - **Nintendo Switch:** running the [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere) custom firmware
-- **Nintendo Switch 2:** compatible with **hbmenu** (`ounce-hbmenu`) and **[kaiHEN](https://github.com/ouncebrew/kaihen)** (use `green-nx-switch2.nro`)
+- **Nintendo Switch 2:** compatible with **hbmenu** (`ounce-hbmenu`) and **[kaiHEN](https://github.com/ouncebrew/kaihen)** (use `nxcloud-gaming-switch2.nro`)
 - An **Xbox Game Pass** subscription for the subscription catalog — every tier
   (Essential, Premium, Ultimate) includes Cloud Gaming; Ultimate streams the
   largest catalog at the highest quality. Games you already own stream without
@@ -54,12 +60,12 @@ or PCs involved.
 
 ## Install
 
-1. Copy `green-nx.nro` (Switch 1) or `green-nx-switch2.nro` (Switch 2) to `sdmc:/switch/` on your SD card (or send via Netloader / `nxlink`).
+1. Copy `nxcloud-gaming.nro` (Switch 1) or `nxcloud-gaming-switch2.nro` (Switch 2) to `sdmc:/switch/` on your SD card (or send via Netloader / `nxlink`).
 2. On Switch 1, launch **in title mode** — hold **R** while starting an installed game.
    (Applet mode does not have enough memory for hardware video decoding.)
-   On Switch 2, launch `green-nx-switch2.nro` from `ounce-hbmenu`.
+   On Switch 2, launch `nxcloud-gaming-switch2.nro` from `ounce-hbmenu`.
 3. Sign in once with the device code shown on screen (`microsoft.com/link`).
-   Tokens and the game list are cached in `sdmc:/switch/green-nx/`.
+   Tokens and the game list are cached in `sdmc:/switch/nxcloud-gaming/`.
 
 ### Controls
 
@@ -85,7 +91,7 @@ The styles and their engine come from
 `style.json` (background, palette, texts, buttons) and a `layout.js` (where each
 game stands), and nx2-flow's own can be used as they are:
 
-- Put it, as a folder or a `.zip`, in `sdmc:/switch/green-nx/styles/`.
+- Put it, as a folder or a `.zip`, in `sdmc:/switch/nxcloud-gaming/styles/`.
 - Or press **X** on a built-in style in the list to copy it there, edit the
   copy, and press **Y** to read it again without leaving the app.
 
@@ -108,18 +114,18 @@ bash deps/build-switch.sh
 docker run --rm -v "$PWD":/src -w /src devkitpro/devkita64 make
 ```
 
-The result is `green-nx.nro`. A small desktop harness
+The result is `nxcloud-gaming.nro`. A small desktop harness
 (`make -f Makefile.pc`) builds the core (auth/catalog/signaling) for
 development on a PC:
 
 ```sh
-./build/pc/greennx login            # device-code sign-in
-./build/pc/greennx games            # the playable library, with names
-./build/pc/greennx search cyberpunk # the whole catalog, with availability
-./build/pc/greennx stream-test FORTNITE --ads   # ad-supported offering
+./build/pc/nxcloud login            # device-code sign-in
+./build/pc/nxcloud games            # the playable library, with names
+./build/pc/nxcloud search cyberpunk # the whole catalog, with availability
+./build/pc/nxcloud stream-test FORTNITE --ads   # ad-supported offering
 ```
 
-### Nintendo Switch 2 (`green-nx-switch2.nro`)
+### Nintendo Switch 2 (`nxcloud-gaming-switch2.nro`)
 
 Built with devkitA64 + [ounce-devkit](https://github.com/ouncebrew/ounce-devkit) (`libounce` + `OunceVK`):
 
@@ -131,7 +137,7 @@ bash deps/build-switch2.sh
 docker run --rm -v "$PWD":/src -w /src ounce-devkit make -f Makefile.switch2
 
 # 3. Verify Switch 2 OUN0 startup header, ASET assets and link map
-python3 tools/verify_switch2_package.py green-nx-switch2.nro --link-map build-switch2/green-nx-switch2.map
+python3 tools/verify_switch2_package.py nxcloud-gaming-switch2.nro --link-map build-switch2/nxcloud-gaming-switch2.map
 ```
 
 ### Layout
@@ -161,7 +167,7 @@ vendor/              single-file libraries and QuickJS-ng
 
 - **Library styles:** [nx2-flow](https://github.com/Olmectron/nx2-flow) by **Olmectron** — the styles, their engine and pixel font (GPL-2.0-or-later; used here under the GPL's version 3).
 
-green-nx builds on these open-source projects:
+NXCloud Gaming builds on these open-source projects:
 
 | Project | License | Use |
 | --- | --- | --- |
@@ -183,7 +189,7 @@ REMB, data-channel fixes, Switch port) are in `deps/patches/`.
 
 ## Disclaimer
 
-green-nx is a **fun, experimental, non-commercial** hobby project, provided
+NXCloud Gaming is a **fun, experimental, non-commercial** hobby project, provided
 as-is for personal use. It is **not affiliated with, endorsed by, or supported
 by Microsoft or Nintendo** in any way. Xbox, Xbox Cloud Gaming and Game Pass
 are trademarks of Microsoft. Nintendo Switch is a trademark of Nintendo. You
@@ -196,7 +202,7 @@ implements a client for a service you already pay for.
 
 ## Support
 
-If you find **green-nx (Switch 2 Port)** and our Nintendo Switch 2 homebrew ports useful, consider buying me a coffee to support continued development and maintenance:
+If you find **NXCloud Gaming** (the port of green-nx to Switch 2) and our Nintendo Switch 2 homebrew ports useful, consider buying me a coffee to support continued development and maintenance:
 
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/davidkalil10)
 

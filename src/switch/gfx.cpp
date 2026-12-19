@@ -81,12 +81,12 @@ bool Gfx::create_window_renderer() {
 #ifdef __SWITCH2__
     Uint32 win_flags = SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN;
     if (!window_) {
-        window_ = SDL_CreateWindow("green-nx", SDL_WINDOWPOS_CENTERED,
+        window_ = SDL_CreateWindow("NXCloud Gaming", SDL_WINDOWPOS_CENTERED,
                                    SDL_WINDOWPOS_CENTERED, kWidth, kHeight,
                                    win_flags);
     }
 #else
-    window_ = SDL_CreateWindow("green-nx", SDL_WINDOWPOS_CENTERED,
+    window_ = SDL_CreateWindow("NXCloud Gaming", SDL_WINDOWPOS_CENTERED,
                                SDL_WINDOWPOS_CENTERED, kWidth, kHeight,
                                SDL_WINDOW_SHOWN);
 #endif
@@ -258,16 +258,15 @@ void Gfx::logo(const SDL_Rect& rect, Uint8 alpha) {
     draw_texture(logo_, rect);
 }
 
-void Gfx::logo_mark(const SDL_Rect& rect, Color color) {
-    if (!logo_mark_)
-        logo_mark_ = texture_from_memory(kLogoMarkPng, sizeof(kLogoMarkPng));
-    if (!logo_mark_) return;
-    SDL_SetTextureColorMod(logo_mark_, color.r, color.g, color.b);
-    draw_texture(logo_mark_, rect);
+void Gfx::logo_small(const SDL_Rect& rect) {
+    if (!logo_small_)
+        logo_small_ = texture_from_memory(kLogoSmallPng, sizeof(kLogoSmallPng));
+    if (!logo_small_) return;
+    draw_texture(logo_small_, rect);
 }
 
 void Gfx::drop_logo() {
-    for (SDL_Texture** texture : {&logo_, &logo_mark_})
+    for (SDL_Texture** texture : {&logo_, &logo_small_})
         if (*texture) SDL_DestroyTexture(*texture), *texture = nullptr;
 }
 

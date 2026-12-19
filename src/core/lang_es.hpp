@@ -630,9 +630,9 @@ inline constexpr std::pair<const char*, const char*> kSpanish[] = {
     {"NAME", "NOMBRE"},
     {"GENRE", "GÉNERO"},
     {"RELEASED  /  ADDED", "LANZADO  /  AÑADIDO"},
-    {"green-nx's own grid: two rows of covers, the tabs over them.",
-     "La cuadrícula propia de green-nx: dos filas de portadas con las pestañas "
-     "encima."},
+    {"NXCloud Gaming's own grid: two rows of covers, the tabs over them.",
+     "La cuadrícula propia de NXCloud Gaming: dos filas de portadas con las "
+     "pestañas encima."},
     {"Flat covers in a curved row, rising towards the sides, in deep teal "
      "water light.",
      "Portadas planas en una fila curva que sube hacia los lados, con luz de "
