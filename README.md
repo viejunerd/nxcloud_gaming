@@ -2,7 +2,6 @@
 
 # NXCloud Gaming
 
-[![Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20this%20project-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/davidkalil10)
 
 A standalone, open-source **Xbox Cloud Gaming (xCloud) client for the Nintendo
 Switch and Nintendo Switch 2** (homebrew). Sign in with your Microsoft account
@@ -220,11 +219,3 @@ implements a client for a service you already pay for.
 ## License
 
 [GPL-3.0](LICENSE)
-
-## Support
-
-If you find **NXCloud Gaming** (the port of green-nx to Switch 2) and our Nintendo Switch 2 homebrew ports useful, consider buying me a coffee to support continued development and maintenance:
-
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/davidkalil10)
-
-👉 **[https://ko-fi.com/davidkalil10](https://ko-fi.com/davidkalil10)**
