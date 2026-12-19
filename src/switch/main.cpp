@@ -38,6 +38,7 @@
 #include "../core/data_dir.hpp"
 #include "../core/i18n.hpp"
 #include "../core/play_log.hpp"
+#include "../core/update_check.hpp"
 #include "covers.hpp"
 #include "gfx.hpp"
 #include "names.hpp"
@@ -368,6 +369,14 @@ struct SavedFilters {
     BrowseState state;
 };
 
+#ifndef GNX_VERSION
+#define GNX_VERSION "dev"
+#endif
+// Where new versions come out ("owner/name"). The release workflow sets it.
+#ifndef GNX_REPOSITORY
+#define GNX_REPOSITORY ""
+#endif
+
 // What changed in the library: told once, and marked on the covers.
 struct News {
     // Games that were not there before, by product id, and when they came.
@@ -438,6 +447,8 @@ struct App {
     std::atomic<int> refresh_state{kIdle};
     Uint32 refresh_not_before = 0;
     News news;
+    std::unique_ptr<UpdateCheck> updates;
+    bool update_told = false;
     std::deque<std::string> notices;  // said one after another in the library
     std::string load_error;
     std::string gamertag;
@@ -1254,6 +1265,17 @@ void update_library_news(App& app) {
                static_cast<Sint32>(ticks - app.refresh_not_before) >= 0 &&
                std::time(nullptr) - app.library_time > kRefreshAfter) {
         start_refresh(app);
+    }
+    if (!app.updates)  // now: before signing in there may be no connection
+        app.updates = std::make_unique<UpdateCheck>(GNX_REPOSITORY, GNX_VERSION);
+    if (!app.update_told) {
+        const std::string version = app.updates->available();
+        if (!version.empty()) {
+            app.update_told = true;
+            app.notices.push_back(
+                trf("Version {} is out: {}", version,
+                    "github.com/" GNX_REPOSITORY "/releases"));
+        }
     }
     if (!app.notices.empty() && !app.skin.noticing()) {
         app.skin.notice(app.notices.front(), 5);
@@ -3168,6 +3190,10 @@ void draw_settings(App& app) {
                      kMargin, kFooterY - 36, gfx::FontSize::Small,
                      gfx::kFaint);
     std::vector<Hint> hints = {{"◀ ▶", "Change"}, {"B", "Back"}};
+    const std::string update = app.updates ? app.updates->available() : "";
+    const std::string about =
+        "NXCloud Gaming " GNX_VERSION +
+        (update.empty() ? "" : "  ·  " + trf("{} is out", update));
     if (current.id == SettingId::SignOut)
         hints[0] = {"A", app.signout_armed ? "Confirm sign out" : "Sign out",
                     true};
@@ -3178,6 +3204,8 @@ void draw_settings(App& app) {
     if (has_own_setting(app, current.id))
         hints.insert(hints.begin() + 1, {"X", "As in general"});
     draw_hints(app, hints);
+    app.gfx.text(about, kMargin, kFooterY + 26, gfx::FontSize::Small,
+                 update.empty() ? gfx::kFaint : gfx::kWarn);
 }
 
 #ifdef GNX_NATIVE_STREAM
@@ -4927,6 +4955,7 @@ int main(int argc, char** argv) {
     app.skin.drop_textures();
     app.names.reset();
     app.store_pages.reset();
+    app.updates.reset();
     breadcrumb("covers stopped");
     // Every libcurl handle has to be gone before socketExit(). A handle keeps
     // its TLS connections open in its own cache, and socketExit() closes bsd:u

@@ -11,13 +11,20 @@
 #include <switch.h>
 #endif
 
+#include "lang_de.hpp"
 #include "lang_es.hpp"
+#include "lang_fr.hpp"
+#include "lang_it.hpp"
+#include "lang_pt.hpp"
 
 namespace gnx {
 
-const char* const kUiLanguageCodes[kUiLanguages] = {"en", "es"};
-const char* const kUiLanguageNames[kUiLanguages] = {"English", "Español"};
-const char* const kUiLanguageLocales[kUiLanguages] = {"en-US", "es-ES"};
+const char* const kUiLanguageCodes[kUiLanguages] = {"en", "es", "fr",
+                                                    "de", "it", "pt"};
+const char* const kUiLanguageNames[kUiLanguages] = {
+    "English", "Español", "Français", "Deutsch", "Italiano", "Português"};
+const char* const kUiLanguageLocales[kUiLanguages] = {
+    "en-US", "es-ES", "fr-FR", "de-DE", "it-IT", "pt-BR"};
 
 namespace {
 
@@ -25,19 +32,31 @@ std::atomic<int> g_language{0};
 
 using Table = std::unordered_map<std::string_view, const char*>;
 
-const Table& spanish() {
-    static const Table table = [] {
-        Table made;
-        for (const auto& [english, text] : kSpanish) made[english] = text;
-        return made;
-    }();
-    return table;
+template <size_t N>
+Table table_of(const std::pair<const char*, const char*> (&texts)[N]) {
+    Table made;
+    made.reserve(N);
+    for (const auto& [english, text] : texts) made[english] = text;
+    return made;
+}
+
+// Each is made the first time it is used: only one is, as a rule.
+const Table* table(int language) {
+    switch (language) {
+        case 1: { static const Table made = table_of(kSpanish); return &made; }
+        case 2: { static const Table made = table_of(kFrench); return &made; }
+        case 3: { static const Table made = table_of(kGerman); return &made; }
+        case 4: { static const Table made = table_of(kItalian); return &made; }
+        case 5: { static const Table made = table_of(kPortuguese); return &made; }
+        default: return nullptr;
+    }
 }
 
 const char* find(std::string_view text) {
-    if (g_language.load(std::memory_order_relaxed) != 1) return nullptr;
-    auto it = spanish().find(text);
-    return it == spanish().end() ? nullptr : it->second;
+    const Table* texts = table(g_language.load(std::memory_order_relaxed));
+    if (!texts) return nullptr;
+    auto it = texts->find(text);
+    return it == texts->end() ? nullptr : it->second;
 }
 
 }  // namespace

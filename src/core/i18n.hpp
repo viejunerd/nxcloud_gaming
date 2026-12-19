@@ -9,8 +9,8 @@
 namespace gnx {
 
 // Saved by its code, never by this number. New languages go at the end.
-constexpr int kUiLanguages = 2;
-extern const char* const kUiLanguageCodes[kUiLanguages];  // "en", "es"
+constexpr int kUiLanguages = 6;
+extern const char* const kUiLanguageCodes[kUiLanguages];  // "en", "es"...
 extern const char* const kUiLanguageNames[kUiLanguages];  // in themselves
 
 extern const char* const kUiLanguageLocales[kUiLanguages];  // "en-US", "es-ES"

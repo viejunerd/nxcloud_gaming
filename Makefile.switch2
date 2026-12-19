@@ -19,7 +19,11 @@ BUILD    := build-switch2
 SOURCES  := src/core src/switch src/switch/styles vendor vendor/quickjs
 INCLUDES := src vendor vendor/quickjs deps/shim/include
 
-DEFINES := -DGNX_VERSION=\"$(APP_VERSION)\" -D__SWITCH__ -D__SWITCH2__
+# Where new versions are announced from, "owner/name": empty, the app never asks.
+# The release workflow passes its own repository.
+UPDATE_REPOSITORY ?=
+
+DEFINES := -DGNX_VERSION=\"$(APP_VERSION)\" -DGNX_REPOSITORY=\"$(UPDATE_REPOSITORY)\" -D__SWITCH__ -D__SWITCH2__
 
 # Native streaming switches on automatically once the Switch 2 WebRTC deps are
 # built (bash deps/build-switch2.sh).

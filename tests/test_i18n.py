@@ -1,4 +1,4 @@
-"""Every text of the interface has its Spanish, with the same values in it."""
+"""Every text of the interface is in every language, with the same values in it."""
 import json
 import re
 import unittest
@@ -22,9 +22,12 @@ def read(path):
     return (ROOT / path).read_text("utf-8")
 
 
-def table():
-    source = read("src/core/lang_es.hpp")
-    source = source[source.index("kSpanish[]"):]
+LANGUAGES = ("es", "fr", "de", "it", "pt")
+
+
+def table(language):
+    source = read(f"src/core/lang_{language}.hpp")
+    source = source[source.index("[] = {"):]
     return [(join(a), join(b)) for a, b in
             re.findall(r"\{\s*" + LITERALS + r",\s*" + LITERALS + r"\}", source)]
 
@@ -88,24 +91,36 @@ def used():
     return texts
 
 
-class SpanishTest(unittest.TestCase):
+class LanguagesTest(unittest.TestCase):
     def test_nothing_is_missing(self):
-        known = {english for english, _ in table()}
-        missing = sorted(t for t in used()
-                         if t not in known and not SAME.match(t)
-                         and not re.fullmatch(r"[\W\d_]*(?:\{\w+\}[\W\d_]*)*", t))
-        self.assertEqual(missing, [])
+        wanted = [t for t in used() if not SAME.match(t)
+                  and not re.fullmatch(r"[\W\d_]*(?:\{\w+\}[\W\d_]*)*", t)]
+        self.assertGreater(len(wanted), 300)
+        for language in LANGUAGES:
+            with self.subTest(language=language):
+                known = {english for english, _ in table(language)}
+                self.assertEqual(sorted(set(wanted) - known), [])
 
     def test_no_text_twice(self):
-        keys = [english for english, _ in table()]
-        self.assertEqual(sorted({k for k in keys if keys.count(k) > 1}), [])
-        self.assertGreater(len(keys), 300)
+        for language in LANGUAGES:
+            with self.subTest(language=language):
+                keys = [english for english, _ in table(language)]
+                self.assertEqual(sorted({k for k in keys if keys.count(k) > 1}),
+                                 [])
+
+    def test_same_texts_everywhere(self):
+        spanish = {english for english, _ in table("es")}
+        for language in LANGUAGES:
+            with self.subTest(language=language):
+                self.assertEqual({e for e, _ in table(language)}, spanish)
 
     def test_values_are_kept(self):
-        for english, spanish in table():
-            with self.subTest(text=english):
-                self.assertTrue(spanish)
-                self.assertEqual(english.count("{}"), spanish.count("{}"))
+        for language in LANGUAGES:
+            for english, text in table(language):
+                with self.subTest(language=language, text=english):
+                    self.assertTrue(text)
+                    self.assertEqual(english.count("{}"), text.count("{}"))
+                    self.assertEqual(english[-1] == " ", text[-1] == " ")
 
 
 if __name__ == "__main__":

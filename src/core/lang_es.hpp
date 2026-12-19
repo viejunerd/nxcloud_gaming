@@ -762,6 +762,8 @@ inline constexpr std::pair<const char*, const char*> kSpanish[] = {
     {"Only for {}", "Solo para {}"},
     {"{} (general)", "{} (general)"},
     {"As in general", "Como en general"},
+    {"Version {} is out: {}", "Hay versión nueva, la {}: {}"},
+    {"{} is out", "ya está la {}"},
 };
 
 }  // namespace gnx

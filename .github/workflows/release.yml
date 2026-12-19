@@ -30,7 +30,7 @@ jobs:
         run: bash deps/build-switch.sh
 
       - name: Build nxcloud-gaming.nro
-        run: docker run --rm -v "$PWD":/src -w /src devkitpro/devkita64 make
+        run: docker run --rm -v "$PWD":/src -w /src devkitpro/devkita64 make UPDATE_REPOSITORY=${{ github.repository }}
 
       - name: Verify Switch 1 NRO
         run: |
@@ -96,7 +96,7 @@ jobs:
         run: |
           set -eo pipefail
           export PATH="$DEVKITPRO/tools/bin:$DEVKITA64/bin:$PATH"
-          make -f Makefile.switch2 -j"$(nproc)"
+          make -f Makefile.switch2 -j"$(nproc)" UPDATE_REPOSITORY="$GITHUB_REPOSITORY"
 
       - name: Verify Switch 2 NRO & link map
         run: |

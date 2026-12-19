@@ -21,7 +21,11 @@ SOURCES  := src/core src/switch src/switch/styles vendor vendor/quickjs
 INCLUDES := src vendor vendor/quickjs deps/shim/include
 ROMFS    := romfs
 
-DEFINES := -DGNX_VERSION=\"$(APP_VERSION)\"
+# Where new versions are announced from, "owner/name": empty, the app never asks.
+# The release workflow passes its own repository.
+UPDATE_REPOSITORY ?=
+
+DEFINES := -DGNX_VERSION=\"$(APP_VERSION)\" -DGNX_REPOSITORY=\"$(UPDATE_REPOSITORY)\"
 
 # Native streaming switches on automatically once the WebRTC deps are built
 # (bash deps/build-switch.sh). Until then the app falls back to libnxbox.
