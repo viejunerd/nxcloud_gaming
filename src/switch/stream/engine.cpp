@@ -199,9 +199,13 @@ void Engine::start_common(const std::string& title_id, QualityTier tier,
     input_backoff_until_ = 0;
     input_backoff_skips_ = 0;
     input_idle_skips_ = 0;
-    last_pad_ = PadSnapshot{};
-    last_pad_send_ = 0;
-    pad_dirty_ = true;
+    for (int i = 0; i < kMaxPads; ++i) {
+        last_pad_[i] = PadSnapshot{};
+        last_pad_send_[i] = 0;
+        pad_dirty_[i] = true;
+        pad_announced_[i] = false;
+    }
+    overlay_.clear();
     manual_recovery_requests_ = 0;
     last_manual_recovery_ = 0;
     peer_state_ = PEER_CONNECTION_NEW;  // previous session left it CLOSED
@@ -536,6 +540,7 @@ void Engine::handle_channel_message(uint16_t sid, const char* data,
             // gamepad, then declare client capabilities (our quality lever).
             send_on_channel_locked("control", xcloud::authorization_request());
             send_on_channel_locked("control", xcloud::gamepad_changed(0, true));
+            for (bool& announced : pad_announced_) announced = false;
             // Pin the stream to the tier's resolution the way the official
             // client does. Ignored by servers that predate the picker, so the
             // worst case is today's behavior.
@@ -547,11 +552,12 @@ void Engine::handle_channel_message(uint16_t sid, const char* data,
             TierProfile profile = tier_profile(tier_);
             for (const std::string& message : xcloud::startup_messages(
                      profile.width, profile.height, profile.bitrate_kbps,
-                     profile.fps))
+                     profile.fps, touch_))
                 send_on_channel_locked("message", message);
             {
                 std::lock_guard<std::mutex> lock(input_mutex_);
-                send_binary_on_channel_locked("input", input_.client_metadata());
+                send_binary_on_channel_locked(
+                    "input", input_.client_metadata(touch_ ? 1 : 0));
             }
             // Ask for an IDR immediately (both the RTCP PLI that xCloud
             // actually acts on, and the app-level message) so video can start
@@ -580,6 +586,9 @@ void Engine::handle_input_report(const uint8_t* data, size_t size) {
     //   [6]  left-trigger % [7]  right-trigger %   (all 0..100)
     //   [8:2] duration ms (LE)  [10:2] delay ms (LE)  [12] repeat count
     if (size < 13 || data[0] != 128) return;
+    // Only the first player's controller is made to shake: what is meant for
+    // the others must not be felt there.
+    if (data[3] > 0 && data[3] < kMaxPads) return;
 
     auto pct = [](uint8_t v) { return v >= 100 ? 1.0f : v / 100.0f; };
     // The Switch has no trigger actuators. Fold the trigger motors into the LOW
@@ -926,11 +935,17 @@ void Engine::revive_input(const char* reason) {
             // to give it back or the gap kills input the #45 way.
             std::lock_guard<std::mutex> input_lock(input_mutex_);
             if (!send_binary_on_channel_locked("input",
-                                               input_.client_metadata()))
+                                               input_.client_metadata(
+                                                   touch_ ? 1 : 0)))
                 input_.rollback_sequence();
         }
         send_on_channel_locked("control", xcloud::gamepad_changed(0, false));
         send_on_channel_locked("control", xcloud::gamepad_changed(0, true));
+        for (int i = 1; i < kMaxPads; ++i) {
+            if (!pad_announced_[i]) continue;  // the others likewise
+            send_on_channel_locked("control", xcloud::gamepad_changed(i, false));
+            pad_announced_[i] = false;
+        }
     }
     log(std::string("input revive (") + reason +
         "): pad re-announced, server input traffic last seen " +
@@ -989,7 +1004,8 @@ void Engine::rearm_for_resume() {
     video_bytes_ = 0;  // HUD bitrate window restarts with the new transport
     input_rx_ = 0;      // the old transport's server input traffic proves
     input_rx_last_ = 0; // nothing about the replacement's
-    pad_dirty_ = true;  // the new transport needs the full pad state once
+    for (auto& dirty : pad_dirty_)
+        dirty = true;  // the new transport needs the full pad state once
     peer_state_ = PEER_CONNECTION_NEW;
     channels_open_ = false;
     handshake_done_ = false;
@@ -1795,7 +1811,7 @@ SDL_Texture* Engine::pump_video() {
     // replacement session delivers (that is how pre3 died in testing).
     bool resuming = resuming_.load(std::memory_order_relaxed);
 #ifdef __SWITCH2__
-    gl_video_.set_notice(resuming ? status() : std::string());
+    gl_video_.set_notice(resuming ? status() : overlay_);
     if (gl_video_.initialized() && (got_frame_ || resuming) &&
         now >= next_present_counter_) {
         std::shared_ptr<const Switch2Frame> frame;
@@ -1861,7 +1877,7 @@ SDL_Texture* Engine::pump_video() {
     }
     return nullptr;
 #else
-    dk_video_.set_notice(resuming ? status() : std::string());
+    dk_video_.set_notice(resuming ? status() : overlay_);
     if (dk_video_.initialized() && (got_frame_ || resuming) &&
         now >= next_present_counter_) {
         AVFrame* frame = nullptr;
@@ -1990,15 +2006,21 @@ void Engine::end_deko_output() {
 #endif
 }
 
-void Engine::send_gamepad(const xcloud::GamepadFrame& frame) {
-    if (!handshake_done_) return;
+bool Engine::peer_connected() const {
+    if (!handshake_done_) return false;
     // Once the peer is gone every send fails inside libpeer and logs an error;
     // at 125 Hz that filled the SD log with "sctp not connected" until the app
     // was killed. Nothing to send input to anyway.
     PeerConnectionState peer_state = peer_state_;
     if (peer_state != PEER_CONNECTION_CONNECTED &&
         peer_state != PEER_CONNECTION_COMPLETED)
-        return;
+        return false;
+    return true;
+}
+
+void Engine::send_gamepad(const xcloud::GamepadFrame& frame) {
+    if (!peer_connected() || frame.index >= kMaxPads) return;
+    const int player = frame.index;
     // A refused send means usrsctp's send buffer is full: the association has
     // stopped draining. Pushing another frame 8 ms later cannot help, it just
     // keeps the buffer wedged and holds peer_mutex_ away from the media pump,
@@ -2036,8 +2058,9 @@ void Engine::send_gamepad(const xcloud::GamepadFrame& frame) {
     pad.ry = static_cast<int16_t>(frame.right_y * 32767.0f);
     pad.lt = static_cast<uint16_t>(frame.left_trigger * 65535.0f);
     pad.rt = static_cast<uint16_t>(frame.right_trigger * 65535.0f);
-    if (!pad_dirty_ && pad == last_pad_ && last_pad_send_ &&
-        pad_now >= last_pad_send_ && pad_now - last_pad_send_ < 250) {
+    if (!pad_dirty_[player] && pad == last_pad_[player] &&
+        last_pad_send_[player] && pad_now >= last_pad_send_[player] &&
+        pad_now - last_pad_send_[player] < 250) {
         input_idle_skips_++;
         return;
     }
@@ -2052,6 +2075,11 @@ void Engine::send_gamepad(const xcloud::GamepadFrame& frame) {
     if (!lock.try_lock_for(std::chrono::milliseconds(8))) {
         input_drop_lock_++;
         return;
+    }
+    if (player > 0 && !pad_announced_[player]) {
+        send_on_channel_locked("control", xcloud::gamepad_changed(player, true));
+        pad_announced_[player] = true;
+        log("input| player " + std::to_string(player + 1) + " joined");
     }
     // Serialize only once the send is certain to be attempted: every built
     // packet consumes a sequence number, and the server only ever sees
@@ -2068,9 +2096,9 @@ void Engine::send_gamepad(const xcloud::GamepadFrame& frame) {
     if (send_binary_on_channel_locked("input", packet)) {
         input_sent_++;
         input_backoff_until_ = 0;
-        last_pad_ = pad;
-        last_pad_send_ = pad_now;
-        pad_dirty_ = false;
+        last_pad_[player] = pad;
+        last_pad_send_[player] = pad_now;
+        pad_dirty_[player] = false;
     } else {
         input_send_fail_++;
         input_backoff_until_ = SDL_GetTicks64() + 100;
@@ -2078,6 +2106,40 @@ void Engine::send_gamepad(const xcloud::GamepadFrame& frame) {
         std::lock_guard<std::mutex> input_lock(input_mutex_);
         input_.rollback_sequence();
     }
+}
+
+void Engine::remove_gamepad(int index) {
+    if (index < 1 || index >= kMaxPads || !last_pad_send_[index]) return;
+    if (!peer_connected()) return;
+    std::unique_lock<std::timed_mutex> lock(peer_mutex_, std::defer_lock);
+    if (!lock.try_lock_for(std::chrono::milliseconds(8))) return;
+    if (pad_announced_[index]) {
+        send_on_channel_locked("control", xcloud::gamepad_changed(index, false));
+        pad_announced_[index] = false;
+        log("input| player " + std::to_string(index + 1) + " left");
+    }
+    last_pad_send_[index] = 0;
+}
+
+bool Engine::send_touch(const xcloud::TouchEvent& touch) {
+    if (!touch_ || !peer_connected()) return true;  // nobody to tell
+    const Uint64 now = SDL_GetTicks64();
+    const Uint64 backoff = input_backoff_until_.load(std::memory_order_relaxed);
+    if (backoff && now < backoff) return false;
+    std::unique_lock<std::timed_mutex> lock(peer_mutex_, std::defer_lock);
+    if (!lock.try_lock_for(std::chrono::milliseconds(8))) return false;
+    const TierProfile profile = tier_profile(tier_);
+    const int width = video_width() > 0 ? video_width() : profile.width;
+    const int height = video_height() > 0 ? video_height() : profile.height;
+    std::lock_guard<std::mutex> input_lock(input_mutex_);
+    if (send_binary_on_channel_locked(
+            "input", input_.touch_packet(
+                         touch, width, height,
+                         static_cast<double>(now - stream_epoch_))))
+        return true;
+    input_.rollback_sequence();
+    input_backoff_until_ = now + 100;
+    return false;
 }
 
 void Engine::request_keyframe() {

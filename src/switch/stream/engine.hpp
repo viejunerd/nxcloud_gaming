@@ -85,6 +85,28 @@ public:
     // renderer. Set from the "sharpness" setting before each stream start.
     void set_sharpness(int level) { sharpness_ = level; }
 
+    // The same two while a stream is on. Render thread.
+    void change_audio_gain(float gain) {
+        audio_gain_ = gain;
+        audio_.set_gain(gain);
+    }
+    void change_sharpness(int level) {
+        sharpness_ = level;
+#ifdef __SWITCH2__
+        gl_video_.set_sharpness(level);
+#elif defined(__SWITCH__)
+        dk_video_.set_sharpness(level);
+#endif
+    }
+
+    // Whether send_touch() will be used. Set before start(): the server is
+    // told when the stream begins.
+    void set_touch(bool enabled) { touch_ = enabled; }
+
+    // A few short lines over the video, where notices go ("" = none). A
+    // reconnect notice goes before it. Render thread.
+    void set_overlay(const std::string& text) { overlay_ = text; }
+
     // Draw the on-screen debug HUD overlay while streaming. Forwarded live so
     // the in-stream combo can flip it mid-session, not just before start().
     void set_debug_hud(bool enabled) {
@@ -113,7 +135,14 @@ public:
     bool begin_deko_output();
     void end_deko_output();
 
+    // frame.index: the player, 0 to kMaxPads - 1. Players after the first are
+    // announced to the server the first time they send something.
+    static constexpr int kMaxPads = 4;
     void send_gamepad(const xcloud::GamepadFrame& frame);
+    // The controller of a player after the first is gone.
+    void remove_gamepad(int index);
+    // False: it could not be sent now, try again with the next frame.
+    bool send_touch(const xcloud::TouchEvent& touch);
     void request_keyframe();
 
     // Player-triggered controller recovery (#61). The player is the only
@@ -143,6 +172,7 @@ public:
     bool take_rumble(RumbleCommand& out);  // true if a fresh command was pending
 
 private:
+    bool peer_connected() const;
     void start_common(const std::string& title_id, QualityTier tier,
                       const std::string& locale);
     void worker();
@@ -204,6 +234,8 @@ private:
     std::string locale_ = "en-US";  // streamed console's system language
     float audio_gain_ = 1.0f;       // forwarded to AudioPlayer::set_gain
     VideoPacing pacing_ = VideoPacing::Steady;  // set before start()
+    bool touch_ = false;
+    std::string overlay_;
     int sharpness_ = 0;  // 0=Off..3=High, forwarded to DkVideoRenderer
 public:
     void log(const std::string& line);  // also used by the libpeer log sink
@@ -281,11 +313,12 @@ private:
                    rx == o.rx && ry == o.ry && lt == o.lt && rt == o.rt;
         }
     };
-    PadSnapshot last_pad_;
-    Uint64 last_pad_send_ = 0;  // tick of the last frame actually sent
+    PadSnapshot last_pad_[kMaxPads];
+    Uint64 last_pad_send_[kMaxPads] = {};  // tick of the last frame sent
     // Set by the worker thread on a reconnect, read on the input thread:
     // the replacement transport needs the full pad state once, unsuppressed.
-    std::atomic<bool> pad_dirty_{true};
+    std::atomic<bool> pad_dirty_[kMaxPads] = {};
+    bool pad_announced_[kMaxPads] = {};  // players 2 to 4; under peer_mutex_
     // request_input_recovery() -> worker thread, and the tick of the last
     // manual attempt so a second press can escalate.
     std::atomic<uint32_t> manual_recovery_requests_{0};

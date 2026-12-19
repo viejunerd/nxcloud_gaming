@@ -44,6 +44,13 @@ struct GamepadFrame {
     float left_trigger = 0, right_trigger = 0;               // 0..1
 };
 
+// One finger on the picture. x and y go from 0 to 1 across it.
+struct TouchEvent {
+    enum Type : uint8_t { Down = 1, Up = 2, Move = 3 };
+    Type type = Down;
+    float x = 0, y = 0;
+};
+
 // Serializes gamepad reports for the "input" channel with a running sequence.
 class InputSerializer {
 public:
@@ -51,6 +58,11 @@ public:
     std::vector<uint8_t> client_metadata(uint8_t max_touchpoints = 0);
     std::vector<uint8_t> gamepad_packet(const GamepadFrame& frame,
                                         double elapsed_ms);
+
+    // For a video of width x height. Laid out as the reference client's
+    // pointer report (xbox-xcloud-player, channel/input/packet.ts).
+    std::vector<uint8_t> touch_packet(const TouchEvent& touch, int width,
+                                      int height, double elapsed_ms);
 
     // The server must see contiguous sequence numbers (the reference client
     // assigns them at actual send time, so it can never skip one). A packet
@@ -73,6 +85,7 @@ bool is_handshake_ack(const std::string& payload);
 // Sent on the "message" channel after HandshakeAck. Declares client
 // capabilities incl. resolution and max bitrate — this is our quality lever.
 std::vector<std::string> startup_messages(int width, int height,
-                                          int max_bitrate_kbps, int fps);
+                                          int max_bitrate_kbps, int fps,
+                                          bool touch = false);
 
 }  // namespace gnx::xcloud

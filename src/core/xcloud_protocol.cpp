@@ -11,6 +11,7 @@ namespace gnx::xcloud {
 namespace {
 
 constexpr uint16_t kReportGamepad = 2;
+constexpr uint16_t kReportPointer = 4;
 constexpr uint16_t kReportClientMetadata = 8;
 
 template <typename T>
@@ -94,6 +95,31 @@ std::vector<uint8_t> InputSerializer::gamepad_packet(const GamepadFrame& pad,
     return out;
 }
 
+std::vector<uint8_t> InputSerializer::touch_packet(const TouchEvent& touch,
+                                                   int width, int height,
+                                                   double elapsed_ms) {
+    auto at = [](float part, int size) {
+        const float clamped = part < 0 ? 0 : part > 1 ? 1 : part;
+        return static_cast<uint32_t>(clamped * static_cast<float>(size - 1));
+    };
+    const bool up = touch.type == TouchEvent::Up;  // all zeros but its type
+    std::vector<uint8_t> out;
+    out.reserve(14 + 2 + 20);
+    put<uint16_t>(out, kReportPointer);
+    put<uint32_t>(out, ++sequence_);
+    put<double>(out, elapsed_ms);
+    out.push_back(1);                  // frames
+    out.push_back(1);                  // events in it
+    put<uint16_t>(out, up ? 0 : 1);    // contact height and width
+    put<uint16_t>(out, up ? 0 : 1);
+    out.push_back(up ? 0 : 255);       // pressure
+    put<uint16_t>(out, 0);             // twist
+    put<uint32_t>(out, 0);
+    put<uint32_t>(out, up ? 0 : at(touch.x, width));
+    put<uint32_t>(out, up ? 0 : at(touch.y, height));
+    out.push_back(touch.type);
+    return out;
+}
 
 std::string authorization_request() {
     return json{{"message", "authorizationRequest"},
@@ -152,7 +178,8 @@ std::string wrap_message(const char* path, const json& content, int counter) {
 }  // namespace
 
 std::vector<std::string> startup_messages(int width, int height,
-                                          int max_bitrate_kbps, int fps) {
+                                          int max_bitrate_kbps, int fps,
+                                          bool touch) {
     int counter = 0;
     std::vector<std::string> out;
     out.push_back(wrap_message(
@@ -166,7 +193,7 @@ std::vector<std::string> startup_messages(int width, int height,
                                json{{"orientation", 0}}, counter++));
     out.push_back(
         wrap_message("/streaming/characteristics/touchinputenabledchanged",
-                     json{{"touchInputEnabled", false}}, counter++));
+                     json{{"touchInputEnabled", touch}}, counter++));
     out.push_back(wrap_message(
         "/streaming/characteristics/clientdevicecapabilities",
         json{{"supportsCustomResolution", true},

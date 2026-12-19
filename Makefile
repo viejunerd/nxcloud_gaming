@@ -12,7 +12,7 @@ include $(DEVKITPRO)/libnx/switch_rules
 
 APP_TITLE   := NXCloud Gaming
 APP_AUTHOR  := rmrf404
-APP_VERSION := 1.2.0
+APP_VERSION := 1.3.0
 APP_ICON    := icon.jpg
 
 TARGET   := nxcloud-gaming

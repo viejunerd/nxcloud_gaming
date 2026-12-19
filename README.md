@@ -33,6 +33,17 @@ only the old `.nro` has to be deleted by hand.
 - **Game pages** with the store's description, screenshots and US price, and
   **how long you have played** each game. The last one waits first in the list.
 - **Random game** out of what is listed, filters included.
+- **Saved filters**: keep a search of the Browse tab and go back to it.
+- **Library news**: games new since you last looked, and a notice before one of
+  your favorites leaves Game Pass.
+- **Settings of each game**: any of them can have its own quality, buttons and
+  the rest.
+- **Menu over the game** (**ZL + ZR + down**): volume, sharpness, vibration,
+  button layout, debug HUD and the Xbox button.
+- **Up to four players**: the controllers paired with the console as players 2,
+  3 and 4 play too, in games that allow it. Only the first one vibrates.
+- **Touch in games** (experimental, off by default, in Settings): one finger on
+  the screen reaches the game, for those made for touch.
 - The screen stays on while you play.
 - **Browse tab** to sort and filter the library like xbox.com: recently added,
   release date, title, popularity or price; by genre, availability,
@@ -42,7 +53,7 @@ only the old `.nro` has to be deleted by hand.
   and pixel-art cartridges, or the classic grid — each with its
   colours, font, glass and 3D cases to change, plus styles of your own from the
   SD card (see [Styles](#styles))
-- **English and Spanish** menus: the console's language by default, or the one
+- Menus in **English, Spanish, French, German, Italian and Portuguese**: the console's language by default, or the one
   picked in Settings → Language (the games' own is *Game language*)
 - **Native WebRTC streaming**: ICE (Teredo), DTLS-SRTP, SCTP data channels,
   RTP video/audio, NACK/PLI recovery — implemented on-console
@@ -80,7 +91,8 @@ only the old `.nro` has to be deleted by hand.
 | Game page | D-pad buttons and screenshots · **A** select · **X** favorite · **Y** full description · **B** back |
 | Sort & filter | D-pad move · **A** pick · **X** clear filters · **B** back |
 | Settings | Style, colours & fonts, language, stream quality, button layout and the rest · **◀ ▶** change · **A** open |
-| In stream | Xbox controls mapped from the Switch pad · hold **-** + **+** to quit |
+| In stream | Xbox controls mapped from the Switch pad · hold **-** + **+** to quit · **ZL + ZR + down** menu · **ZL + ZR + up** controller recovery · **ZL + ZR + -** debug HUD |
+| Menu over the game | D-pad up and down choose · **◀ ▶** change · **A** do it · **B** back to the game |
 
 ## Styles
 

@@ -39,6 +39,7 @@
 #include "../core/i18n.hpp"
 #include "../core/play_log.hpp"
 #include "../core/update_check.hpp"
+#include "../core/xcloud_protocol.hpp"
 #include "covers.hpp"
 #include "gfx.hpp"
 #include "names.hpp"
@@ -302,6 +303,8 @@ struct Settings {
     int debug_hud = 0;  // 0=off, 1=on: on-screen debug overlay while streaming
     int deadzone = 0;   // stick deadzone: index into kDeadzoneLabels/Values
     int nexus = 0;      // Xbox guide button combo: index into kNexusLabels
+    bool players = true;  // controllers 2 to 4 play too
+    bool touch = false;   // touches reach the game
     int ui_language = -1;  // of the menus: -1 = the console's, else kUiLanguage*
 };
 
@@ -393,6 +396,16 @@ struct LibraryData {
     bool cached = false;       // read from the card instead
 };
 
+// The menu over a game: a few lines of text, as the video leaves room for.
+struct StreamMenu {
+    bool open = false;
+    int row = 0;
+    bool latch = false;    // its combo is still held
+    bool swallow = false;  // closed with a button that is still down: the game
+                           // must not get it
+    Uint32 nexus_until = 0;  // pressing the Xbox button for the player
+};
+
 // The game page, or what is open over it.
 enum class PageView { Page, Shot, Text };
 
@@ -457,6 +470,8 @@ struct App {
     int settings_cursor = 0;
     json game_settings = json::object();  // see load_game_settings()
     std::string settings_game;  // whose settings are open; "" = the general ones
+    StreamMenu menu;
+    std::deque<xcloud::TouchEvent> touches;  // to the game, not sent yet
     Settings play_settings;     // the ones the game on screen was started with
     int accounts_cursor = 0;  // Scene::Accounts: row in the account picker
     float spin = 0;             // right stick: the selected case turned by hand
@@ -521,6 +536,8 @@ Settings settings_from(const json& data, Settings settings) {
     settings.deadzone =
         std::clamp(data.value("deadzone", settings.deadzone), 0, kDeadzoneLevels - 1);
     settings.nexus = std::clamp(data.value("nexus", settings.nexus), 0, kNexusModes - 1);
+    settings.players = data.value("players", settings.players);
+    settings.touch = data.value("touch", settings.touch);
     const std::string ui_language = data.value("ui_language", "");
     for (int i = 0; i < kUiLanguages; ++i)
         if (ui_language == kUiLanguageCodes[i]) settings.ui_language = i;
@@ -545,6 +562,8 @@ json settings_json(const Settings& settings) {
                 {"debug_hud", settings.debug_hud},
                 {"deadzone", settings.deadzone},
                 {"nexus", settings.nexus},
+                {"players", settings.players},
+                {"touch", settings.touch},
                 {"ui_language", settings.ui_language < 0
                                     ? "auto"
                                     : kUiLanguageCodes[settings.ui_language]}};
@@ -1602,6 +1621,8 @@ void keep_awake(bool on) {
 void launch_stream(App& app, bool home) {
     app.launching_home = home && !app.consoles.empty();
     app.play_settings = settings_for(app, app.launch_game.title_id);
+    app.menu = {};
+    app.touches.clear();
     cancel_refresh(app);
 #ifdef GNX_NATIVE_STREAM
     QualityTier tier = static_cast<QualityTier>(app.play_settings.quality);
@@ -1611,6 +1632,7 @@ void launch_stream(App& app, bool home) {
                                                : stream::VideoPacing::Steady);
     app.engine->set_sharpness(app.play_settings.sharpness);
     app.engine->set_debug_hud(app.play_settings.debug_hud != 0);
+    app.engine->set_touch(app.play_settings.touch);
     if (app.launching_home)
         app.engine->start_home(selected_console(app).server_id, tier, locale);
     else
@@ -2977,7 +2999,7 @@ void draw_accounts(App& app) {
 // The rows of Settings, in the order they are listed.
 enum class SettingId {
     Style, Look, UiLanguage, Quality, Mapping, Vibration, Region, Language, Volume, Pacing,
-    Sharpness, Deadzone, Nexus, Source, DebugHud, Accounts, SignOut
+    Sharpness, Deadzone, Nexus, Players, Touch, Source, DebugHud, Accounts, SignOut
 };
 
 struct SettingRow {
@@ -3002,6 +3024,8 @@ const char* game_setting_key(SettingId id) {
         case SettingId::Sharpness: return "sharpness";
         case SettingId::Deadzone: return "deadzone";
         case SettingId::Nexus: return "nexus";
+        case SettingId::Players: return "players";
+        case SettingId::Touch: return "touch";
         default: return "";
     }
 }
@@ -3057,6 +3081,12 @@ std::vector<SettingRow> setting_rows(const App& app) {
         {SettingId::Nexus, "Xbox button", tr(kNexusLabels[set.nexus]),
          "Which combo presses the Xbox guide button. L3 + R3",
          "conflicts with games that use both stick clicks."},
+        {SettingId::Players, "More players", tr(set.players ? "On" : "Off"),
+         "Controllers paired as players 2, 3 and 4 play too.",
+         "Off: only the first one reaches the game."},
+        {SettingId::Touch, "Touch in games", tr(set.touch ? "On" : "Off"),
+         "Experimental: one finger on the screen reaches the game, for",
+         "those made for touch. Takes effect on next launch."},
     };
     if (!app.settings_game.empty()) {
         rows.erase(std::remove_if(rows.begin(), rows.end(),
@@ -3211,12 +3241,28 @@ void draw_settings(App& app) {
 #ifdef GNX_NATIVE_STREAM
 // mapping 0: positional (Switch east button -> Xbox east button).
 // mapping 1: match labels (Switch A -> Xbox A).
-xcloud::GamepadFrame read_gamepad(SDL_Joystick* joystick, int mapping,
+// What a controller has pressed: a bit per kBtn..., and its sticks as SDL has
+// them (left x, left y, right x, right y; down is positive).
+struct PadView {
+    Uint32 buttons = 0;
+    float axes[4] = {};
+};
+
+PadView pad_view(SDL_Joystick* joystick) {
+    PadView view;
+    if (!joystick) return view;
+    for (int i = 0; i < 16; ++i)
+        if (SDL_JoystickGetButton(joystick, i)) view.buttons |= 1u << i;
+    for (int i = 0; i < 4; ++i)
+        view.axes[i] = SDL_JoystickGetAxis(joystick, i) / 32767.0f;
+    return view;
+}
+
+xcloud::GamepadFrame read_gamepad(const PadView& pad, int player, int mapping,
                                   float deadzone, int nexus_mode) {
     xcloud::GamepadFrame frame;
-    auto button = [&](int index) {
-        return SDL_JoystickGetButton(joystick, index) != 0;
-    };
+    frame.index = static_cast<uint8_t>(player);
+    auto button = [&](int index) { return (pad.buttons >> index & 1) != 0; };
     if (mapping == 0) {
         frame.b = button(kBtnA);       // Switch A (east)  -> Xbox B
         frame.a = button(kBtnB);       // Switch B (south) -> Xbox A
@@ -3260,8 +3306,10 @@ xcloud::GamepadFrame read_gamepad(SDL_Joystick* joystick, int mapping,
                    // is delivered on release (held back until the hold is
                    // known to be short), stretched a few frames so the
                    // server's edge detector cannot miss it.
-            static Uint32 view_down_since = 0;
-            static int view_tap_frames = 0;
+            static Uint32 down_since[4] = {};
+            static int tap_frames[4] = {};
+            Uint32& view_down_since = down_since[player & 3];
+            int& view_tap_frames = tap_frames[player & 3];
             bool view_now = frame.view;
             frame.view = false;
             Uint32 now = SDL_GetTicks();
@@ -3282,9 +3330,7 @@ xcloud::GamepadFrame read_gamepad(SDL_Joystick* joystick, int mapping,
         default:  // Off: nothing intercepted, no guide button
             break;
     }
-    auto axis = [&](int index) {
-        return SDL_JoystickGetAxis(joystick, index) / 32767.0f;
-    };
+    auto axis = [&](int index) { return pad.axes[index]; };
     // Radial deadzone per stick: kill drift near center, then rescale the
     // remaining travel so full deflection still reaches 1.0 instead of
     // starting a little short of it.
@@ -3461,6 +3507,8 @@ int stream_phase(const std::string& status) {
     return 0;
 }
 
+void send_input(App& app, SDL_Joystick* joystick);
+
 void draw_stream(App& app, SDL_Joystick* joystick) {
     stream::EngineState state = app.engine->state();
 
@@ -3495,10 +3543,7 @@ void draw_stream(App& app, SDL_Joystick* joystick) {
             destination.y = (gfx::kHeight - destination.h) / 2;
         }
         app.gfx.draw_texture(frame, destination);
-        app.engine->send_gamepad(
-            read_gamepad(joystick, app.play_settings.mapping,
-                        kDeadzoneValues[app.play_settings.deadzone],
-                        app.play_settings.nexus));
+        send_input(app, joystick);
         apply_rumble(app);
 
         if (SDL_GetTicks() < app.stream_hint_until) {
@@ -3555,6 +3600,9 @@ void draw_stream(App& app, SDL_Joystick* joystick) {
         tr("In the stream:  hold  −  and  +  together to leave   ·   "
            "ZL + ZR + up  if the controller stops responding"),
         gfx::kWidth / 2, 920, gfx::FontSize::Small, gfx::kTextDim);
+    app.gfx.text_centered(
+        tr("ZL + ZR + down  opens the menu: volume, sharpness, buttons..."),
+        gfx::kWidth / 2, 880, gfx::FontSize::Small, gfx::kText);
 
     // Source/quality chip, top right.
     std::string quality =
@@ -3629,6 +3677,7 @@ struct Input {
     int touch_x = 0, touch_y = 0;  // tap position in 1920x1080 design space
     int swipe_rows = 0;            // vertical swipe -> grid rows to scroll
     int swipe_cols = 0;            // horizontal swipe -> games to go along
+    std::vector<xcloud::TouchEvent> fingers;  // the first finger, as it moves
 };
 
 Input poll_input(SDL_Joystick*& joystick) {
@@ -3649,6 +3698,23 @@ Input poll_input(SDL_Joystick*& joystick) {
             event.type == SDL_JOYDEVICEREMOVED) {
             if (joystick) SDL_JoystickClose(joystick);
             joystick = SDL_JoystickOpen(0);
+        }
+        if (event.type == SDL_FINGERDOWN || event.type == SDL_FINGERUP ||
+            event.type == SDL_FINGERMOTION) {
+            using xcloud::TouchEvent;
+            static bool s_on = false;  // a finger is followed; others are not
+            static SDL_FingerID s_finger = 0;
+            const bool down = event.type == SDL_FINGERDOWN;
+            if (down ? !s_on : s_on && event.tfinger.fingerId == s_finger) {
+                const TouchEvent::Type type =
+                    down ? TouchEvent::Down
+                    : event.type == SDL_FINGERUP ? TouchEvent::Up
+                                                 : TouchEvent::Move;
+                input.fingers.push_back(
+                    {type, event.tfinger.x, event.tfinger.y});
+                s_finger = event.tfinger.fingerId;
+                s_on = type != TouchEvent::Up;
+            }
         }
         if (event.type == SDL_FINGERDOWN) {  // remember where the touch began
             s_touch_down_x = event.tfinger.x;
@@ -3969,6 +4035,193 @@ void update_detail(App& app, Input input, SDL_Joystick* joystick) {
     if (!input.a) return;
     if (app.page_on_shots) app.page_view = PageView::Shot;
     else press_page_button(app, *game);
+}
+
+// ---- the menu over a game ------------------------------------------------------
+
+enum class MenuRow {
+    Resume, Volume, Sharpness, Vibration, Buttons, Stats, XboxButton, Leave
+};
+constexpr int kMenuRows = 8;
+
+// What it says: where it is, and the row chosen between its neighbours. It has
+// four short lines, the room there is over the video.
+std::string menu_text(const App& app) {
+    const Settings& set = app.play_settings;
+    auto row_text = [&](int index, bool chosen) {
+        std::string label, value;
+        switch (static_cast<MenuRow>(index)) {
+            case MenuRow::Resume: label = tr("Back to the game"); break;
+            case MenuRow::Volume:
+                label = tr("Volume");
+                value = std::to_string(
+                            static_cast<int>(set.volume * 100 + 0.5f)) + "%";
+                break;
+            case MenuRow::Sharpness:
+                label = tr("Sharpness");
+                value = tr(kSharpnessLabels[set.sharpness]);
+                break;
+            case MenuRow::Vibration:
+                label = tr("Vibration");
+                value = tr(kVibrationLabels[set.vibration]);
+                break;
+            case MenuRow::Buttons:
+                label = tr("Button layout");
+                value = set.mapping == 0 ? "A = B" : "A = A";
+                break;
+            case MenuRow::Stats:
+                label = tr("Debug HUD");
+                value = tr(app.settings.debug_hud ? "On" : "Off");
+                break;
+            case MenuRow::XboxButton: label = tr("Press the Xbox button"); break;
+            case MenuRow::Leave: label = tr("Leave the game"); break;
+        }
+        if (value.empty()) return (chosen ? "> " : "   ") + label;
+        return chosen ? "> " + label + "  < " + value + " >"
+                      : "   " + label + ": " + value;
+    };
+    const int row = app.menu.row;
+    return "NXCloud Gaming   " + std::to_string(row + 1) + "/" +
+           std::to_string(kMenuRows) + "\n" +
+           row_text((row + kMenuRows - 1) % kMenuRows, false) + "\n" +
+           row_text(row, true) + "\n" +
+           row_text((row + 1) % kMenuRows, false);
+}
+
+// Keeps a setting changed from the menu where it came from: in the game's own,
+// if it has it, or in the general ones.
+void keep_play_setting(App& app, const std::string& key) {
+    auto own = app.game_settings.find(app.launch_game.title_id);
+    if (own != app.game_settings.end() && own->contains(key)) {
+        change_game_setting(app, app.launch_game.title_id, key,
+                            &app.play_settings);
+    } else {
+        const json all = settings_json(app.play_settings);
+        app.settings = settings_from(json{{key, all[key]}}, app.settings);
+        save_settings(app.settings);
+    }
+}
+
+// One frame of input for the menu. True: leave the game.
+bool update_menu(App& app, const Input& input) {
+    StreamMenu& menu = app.menu;
+    Settings& set = app.play_settings;
+    menu.row = (menu.row + (input.down ? 1 : 0) - (input.up ? 1 : 0) +
+                kMenuRows) % kMenuRows;
+    const MenuRow row = static_cast<MenuRow>(menu.row);
+    const bool acts = row == MenuRow::Resume || row == MenuRow::XboxButton ||
+                      row == MenuRow::Leave;
+    // On a row with a value A goes to the next one.
+    const int step = acts ? 0 : (input.right || input.a ? 1 : 0) -
+                                (input.left ? 1 : 0);
+    auto turn = [step](int& value, int count) {
+        value = (value + step + count) % count;
+    };
+    bool close = input.b;
+    if (step != 0) {
+        switch (row) {
+            case MenuRow::Volume:
+                set.volume = std::clamp(set.volume + step * 0.5f, 0.5f, 4.0f);
+                keep_play_setting(app, "volume");
+                break;
+            case MenuRow::Sharpness:
+                turn(set.sharpness, 4);
+                keep_play_setting(app, "sharpness");
+                break;
+            case MenuRow::Vibration:
+                turn(set.vibration, kVibrationLevels);
+                keep_play_setting(app, "vibration");
+                break;
+            case MenuRow::Buttons:
+                turn(set.mapping, 2);
+                keep_play_setting(app, "mapping");
+                break;
+            case MenuRow::Stats:
+                turn(app.settings.debug_hud, 2);
+                save_settings(app.settings);
+                break;
+            default: break;
+        }
+    } else if (acts && input.a) {
+        if (row == MenuRow::Leave) return true;
+        if (row == MenuRow::XboxButton)
+            menu.nexus_until = SDL_GetTicks() + 200;
+        close = true;
+    }
+    if (close) {
+        menu.open = false;
+        menu.swallow = true;
+    }
+    return false;
+}
+
+#ifdef GNX_NATIVE_STREAM
+// The controllers of players 2 to 4, asked of the console itself: SDL's port
+// says there are always eight.
+void send_other_players(App& app) {
+#ifdef __SWITCH__
+    static PadState pads[stream::Engine::kMaxPads];
+    static bool ready = false;
+    if (!ready) {
+        ready = true;
+        for (int i = 1; i < stream::Engine::kMaxPads; ++i)
+            padInitialize(&pads[i],
+                          static_cast<HidNpadIdType>(HidNpadIdType_No1 + i));
+    }
+    for (int i = 1; i < stream::Engine::kMaxPads; ++i) {
+        padUpdate(&pads[i]);
+        if (!app.play_settings.players || !padIsConnected(&pads[i])) {
+            app.engine->remove_gamepad(i);
+            continue;
+        }
+        PadView view;
+        // libnx numbers the buttons as SDL's port does (kBtnA = bit 0...).
+        view.buttons = static_cast<Uint32>(padGetButtons(&pads[i]) & 0xFFFF);
+        const HidAnalogStickState left = padGetStickPos(&pads[i], 0);
+        const HidAnalogStickState right = padGetStickPos(&pads[i], 1);
+        view.axes[0] = left.x / 32767.0f;
+        view.axes[1] = -left.y / 32767.0f;
+        view.axes[2] = right.x / 32767.0f;
+        view.axes[3] = -right.y / 32767.0f;
+        app.engine->send_gamepad(
+            read_gamepad(view, i, app.play_settings.mapping,
+                         kDeadzoneValues[app.play_settings.deadzone],
+                         app.play_settings.nexus));
+    }
+#else
+    (void)app;
+#endif
+}
+
+// Everything the players do, to the game.
+void send_input(App& app, SDL_Joystick* joystick) {
+    const PadView view = pad_view(joystick);
+    if (!view.buttons) app.menu.swallow = false;
+    xcloud::GamepadFrame frame;  // nothing pressed
+    if (!app.menu.open && !app.menu.swallow)
+        frame = read_gamepad(view, 0, app.play_settings.mapping,
+                             kDeadzoneValues[app.play_settings.deadzone],
+                             app.play_settings.nexus);
+    if (static_cast<Sint32>(app.menu.nexus_until - SDL_GetTicks()) > 0 &&
+        app.menu.nexus_until)
+        frame.nexus = true;
+    app.engine->send_gamepad(frame);
+    send_other_players(app);
+    while (!app.touches.empty() && app.engine->send_touch(app.touches.front()))
+        app.touches.pop_front();
+}
+#endif
+
+// The finger on the screen, kept for the game. Where it was in between does
+// not matter: only the last move waits.
+void queue_touches(App& app, const Input& input) {
+    for (const xcloud::TouchEvent& touch : input.fingers) {
+        if (touch.type == xcloud::TouchEvent::Move && !app.touches.empty() &&
+            app.touches.back().type == xcloud::TouchEvent::Move)
+            app.touches.back() = touch;
+        else
+            app.touches.push_back(touch);
+    }
 }
 
 // One frame of input for the panel.
@@ -4628,6 +4881,8 @@ int main(int argc, char** argv) {
                             turn(set.deadzone, kDeadzoneLevels);
                             break;
                         case SettingId::Nexus: turn(set.nexus, kNexusModes); break;
+                        case SettingId::Players: set.players = !set.players; break;
+                        case SettingId::Touch: set.touch = !set.touch; break;
                         case SettingId::Source: turn(set.source, 3); break;
                         case SettingId::DebugHud: turn(set.debug_hud, 2); break;
                         case SettingId::Look:
@@ -4717,7 +4972,39 @@ int main(int argc, char** argv) {
                     if (minus_held && plus_held) {
                         app.engine->stop();
                         app.scene = Scene::Library;
+                        break;
                     }
+                    // Menu combo: ZL + ZR + d-pad down, with the menu's own
+                    // presses kept from the game while it is open.
+                    const bool menu_combo =
+                        joystick && !minus_held && !plus_held &&
+                        SDL_JoystickGetButton(joystick, kBtnZL) &&
+                        SDL_JoystickGetButton(joystick, kBtnZR) &&
+                        SDL_JoystickGetButton(joystick, kBtnDown);
+                    if (menu_combo && !app.menu.latch) {
+                        app.menu.open = !app.menu.open;
+                        app.menu.swallow = true;
+                        app.menu.latch = true;
+                        if (app.menu.open && app.play_settings.touch)
+                            app.touches.push_back(
+                                {xcloud::TouchEvent::Up, 0, 0});
+                    } else if (app.menu.open) {
+                        app.menu.latch = menu_combo;
+                        if (update_menu(app, input)) {
+                            app.engine->stop();
+                            app.scene = Scene::Library;
+                            break;
+                        }
+                        app.engine->change_audio_gain(app.play_settings.volume);
+                        app.engine->change_sharpness(
+                            app.play_settings.sharpness);
+                        app.engine->set_debug_hud(app.settings.debug_hud != 0);
+                    } else {
+                        app.menu.latch = menu_combo;
+                        if (app.play_settings.touch) queue_touches(app, input);
+                    }
+                    app.engine->set_overlay(app.menu.open ? menu_text(app)
+                                                          : std::string());
                     // Debug HUD combo (#42): ZL + ZR + - toggles the overlay
                     // without leaving the stream. Latched so one hold flips
                     // it once; the setting persists like the Settings row.
@@ -4854,10 +5141,7 @@ int main(int argc, char** argv) {
             // channel ("sctp sendv error 11").
             Uint32 now = SDL_GetTicks();
             if (now - app.last_input_ms >= 8) {
-                app.engine->send_gamepad(
-                    read_gamepad(joystick, app.play_settings.mapping,
-                        kDeadzoneValues[app.play_settings.deadzone],
-                        app.play_settings.nexus));
+                send_input(app, joystick);
                 apply_rumble(app);
                 app.last_input_ms = now;
             }
