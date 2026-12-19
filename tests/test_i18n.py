@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LITERALS = r'((?:"(?:[^"\\]|\\.)*"\s*)+)'
 # Said the same in Spanish: names, units and key combinations.
 SAME = re.compile(
-    r'^(?:[\d$ .\-+pKfps]*|L3 \+ R3|ZL \+ ZR \+ Plus|xCloud|ICE|DTLS|HDR|4K|PC|'
+    r'^(?:[\d$ .\-+pKfps]*|[ABXYLR]|[LR][3BT]|Z[LR]|TV|L3 \+ R3|ZL \+ ZR \+ Plus|xCloud|ICE|DTLS|HDR|4K|PC|'
     r'Game Pass \w+|PC Game Pass|EA Play|Ubisoft\+|Xbox (?:One|Series X\|S)|'
     r'Xbox Play Anywhere|Smart Delivery|#RRGGBB|\{.*\})$')
 
@@ -54,7 +54,9 @@ def used():
                       for t in re.findall(r'[?:] "((?:[^"\\]|\\.)*)"', call)}
     for name in ("kTabNames", "kQualityLabels", "kMappingLabels",
                  "kSharpnessLabels", "kUpscaleLabels", "kDeadzoneLabels", "kNexusLabels",
-                 "kVibrationLabels", "kRegionLabels"):
+                 "kVibrationLabels", "kRegionLabels", "kUpscaleStyleLabels",
+                 "kInvertLabels", "kCurveLabels", "kGyroLabels",
+                 "kGyroSpeedLabels", "kPadLabels", "kXboxLabels"):
         block = between(main, f"const char* {name}[", "};")
         texts |= {join('"%s"' % t) for t in re.findall(r'"([^"]*)"', block)}
     # Hints: {"key", "label"}
@@ -64,7 +66,7 @@ def used():
             texts |= set(re.findall(r'"([^"]*)"', label))
     rows = between(main, "setting_rows(const App& app) {", "\n}\n")
     rows += between(skin, "Skin::look_rows() const {", "\n}\n")
-    for literals in re.findall(LITERALS + r"[,}]", rows):
+    for literals in re.findall(LITERALS + r"\s*[,}:]", rows):
         text = join(literals)
         if " " in text and text.strip():
             texts.add(text)

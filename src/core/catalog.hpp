@@ -95,6 +95,7 @@ void fetch_names(Http& http, std::vector<Game>& games,
 struct StorePage {
     std::string description;  // paragraphs apart by a blank line
     std::vector<std::string> screenshots;  // add ?w= to ask for a size
+    std::string xbox_title_id;  // Xbox's number for the game; may be empty
 };
 
 // One product, in `language` or in English if it isn't in that one. False if

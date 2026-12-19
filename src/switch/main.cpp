@@ -34,17 +34,20 @@
 #include <vector>
 
 #include "../../vendor/json.hpp"
+#include "../core/achievements.hpp"
 #include "../core/auth.hpp"
 #include "../core/browse.hpp"
 #include "../core/catalog.hpp"
 #include "../core/data_dir.hpp"
 #include "../core/i18n.hpp"
+#include "../core/pad_map.hpp"
 #include "../core/play_log.hpp"
 #include "../core/update_check.hpp"
 #include "../core/xcloud_protocol.hpp"
 #include "covers.hpp"
 #include "gfx.hpp"
 #include "names.hpp"
+#include "pointer.hpp"
 #include "qr.hpp"
 #include "skin.hpp"
 #include "store_pages.hpp"
@@ -213,7 +216,7 @@ enum JoyButton {
 
 enum class Scene {
     Splash, SignIn, LoadingLibrary, Library, Filters, Detail, SourcePicker,
-    Settings, Accounts, Styles, Look, Stream, Fatal
+    Settings, Buttons, Accounts, Styles, Look, Stream, Fatal
 };
 
 enum class LibraryTab { All, Browse, Favorites, History, Consoles };
@@ -291,7 +294,7 @@ struct SwitchRumble {
 #endif
 
 struct Settings {
-    int quality = 2;    // 0=720p, 1=1080p, 2=1080p HQ
+    int quality = 2;    // 0=720p, 1=1080p, 2=1080p HQ, 3=1440p (Switch 2)
     int mapping = 0;    // 0=positional, 1=match labels
     int vibration = 2;  // rumble intensity: 0=Off, 1=Low, 2=Medium, 3=High
     int region = 0;     // region-bypass IP: 0=Off, else index into kRegion*
@@ -309,6 +312,19 @@ struct Settings {
     bool players = true;  // controllers 2 to 4 play too
     bool touch = false;   // touches reach the game
     int ui_language = -1;  // of the menus: -1 = the console's, else kUiLanguage*
+    std::string buttons;   // the ones changed by hand: see button_map_text()
+    int invert_left = 0, invert_right = 0;  // sticks: index into kInvertLabels
+    int curve = 2;         // of the sticks: index into kCurveLabels/Values
+    int gyro = 0;          // aiming by moving: index into kGyroLabels
+    int gyro_speed = 2;    // index into kGyroSpeedLabels/Values
+    int gyro_invert = 0;   // index into kInvertLabels
+    int upscale_style = 0;  // index into kUpscaleStyleLabels (Switch 2)
+    bool link_notice = true;  // say when the connection is poor
+    bool pointer = true;      // the Joy-Con 2 as a mouse in the menus
+    // Some can be others when played on the console's own screen: the ones that
+    // are, as in settings.json. Only while `split`.
+    bool split = false;
+    json handheld = json::object();
 };
 
 constexpr int kLanguageCount = 30;
@@ -316,11 +332,21 @@ constexpr int kVibrationLevels = 4;
 constexpr int kDeadzoneLevels = 5;
 constexpr int kNexusModes = 4;
 constexpr int kUpscaleLevels = 4;
+constexpr int kInvertModes = 4;
+constexpr int kCurves = 5;
+constexpr int kGyroModes = 3;
+constexpr int kGyroSpeeds = 5;
 // Switch 1 gives 1080p at most, and its renderer does not upscale.
 #if defined(__SWITCH__) && !defined(__SWITCH2__)
 constexpr bool kCanUpscale = false;
 #else
 constexpr bool kCanUpscale = true;
+#endif
+constexpr int kQualityLevels = kCanUpscale ? 4 : 3;  // nor does it take 1440p
+#if !defined(__SWITCH__) || defined(__SWITCH2__)
+constexpr bool kHasPointer = true;  // its Joy-Con are mice
+#else
+constexpr bool kHasPointer = false;
 #endif
 
 Settings load_settings();
@@ -422,14 +448,24 @@ struct StreamMenu {
     bool swallow = false;  // closed with a button that is still down: the game
                            // must not get it
     Uint32 nexus_until = 0;  // pressing the Xbox button for the player
+    int pointed = -1;        // the line under the pointer
+};
+
+// Something on screen a tap or the pointer reaches: a row, a card, a button.
+struct RowHit {
+    SDL_Rect rect;
+    int index;
+    int step = 0;  // -1: the ‹ of the row
 };
 
 // The game page, or what is open over it.
-enum class PageView { Page, Shot, Text };
+enum class PageView { Page, Shot, Text, Achievements };
 
 struct App {
     gfx::Gfx gfx;
     std::vector<HintHit> hint_hits;  // footer chips recorded for touch taps
+    std::vector<RowHit> row_hits;    // as last drawn
+    Pointer pointer;
     UiSound ui_sound;
     std::unique_ptr<Covers> covers;
     Skin skin;                     // how the library looks (skin.hpp)
@@ -487,12 +523,16 @@ struct App {
     Game launch_game;
     Settings settings;
     int settings_cursor = 0;
+    int settings_first = 0;      // the first row on screen
+    bool settings_handheld = false;  // shows the ones for the handheld screen
+    int buttons_cursor = 0;      // Scene::Buttons
     json game_settings = json::object();  // see load_game_settings()
     std::string settings_game;  // whose settings are open; "" = the general ones
     StreamMenu menu;
     std::deque<xcloud::TouchEvent> touches;  // to the game, not sent yet
     bool finger_in_game = false;  // the game was told of a finger still down
     Settings play_settings;     // the ones the game on screen was started with
+    bool play_handheld = false;  // the screen they are for
     int accounts_cursor = 0;  // Scene::Accounts: row in the account picker
     float spin = 0;             // right stick: the selected case turned by hand
     bool remove_armed = false;  // account picker: first X arms, second removes
@@ -508,6 +548,8 @@ struct App {
     std::string random_id;          // the last one that was
     std::unique_ptr<StorePages> store_pages;
     StorePages::State page_state = StorePages::State::None;
+    int achievements_first = 0;     // first one on screen
+    std::shared_ptr<const AchievementList> achievements;  // may be null
     const StorePage* page_lines_of = nullptr;  // the two below are its text
     std::vector<std::string> page_start, page_text;
     struct PageHit { SDL_Rect rect; bool shot; int index; };
@@ -537,7 +579,8 @@ struct App {
 // `settings` with whatever of it `data` has.
 Settings settings_from(const json& data, Settings settings) {
     if (!data.is_object()) return settings;
-    settings.quality = std::clamp(data.value("quality", settings.quality), 0, 2);
+    settings.quality = std::clamp(data.value("quality", settings.quality), 0,
+                                  kQualityLevels - 1);
     settings.mapping = std::clamp(data.value("mapping", settings.mapping), 0, 1);
     // "vibration" was an on/off bool before intensity levels existed; migrate.
     if (data.contains("vibration") && data["vibration"].is_boolean())
@@ -560,7 +603,24 @@ Settings settings_from(const json& data, Settings settings) {
     settings.nexus = std::clamp(data.value("nexus", settings.nexus), 0, kNexusModes - 1);
     settings.players = data.value("players", settings.players);
     settings.touch = data.value("touch", settings.touch);
+    settings.buttons = data.value("buttons", settings.buttons);
+    auto choice = [&data](const char* key, int& value, int count) {
+        value = std::clamp(data.value(key, value), 0, count - 1);
+    };
+    choice("invert_left", settings.invert_left, kInvertModes);
+    choice("invert_right", settings.invert_right, kInvertModes);
+    choice("curve", settings.curve, kCurves);
+    choice("gyro", settings.gyro, kGyroModes);
+    choice("gyro_speed", settings.gyro_speed, kGyroSpeeds);
+    choice("gyro_invert", settings.gyro_invert, kInvertModes);
+    choice("upscale_style", settings.upscale_style, 2);
+    settings.link_notice = data.value("link_notice", settings.link_notice);
+    settings.pointer = data.value("pointer", settings.pointer);
+    settings.split = data.value("split", settings.split);
+    if (data.contains("handheld") && data["handheld"].is_object())
+        settings.handheld = data["handheld"];
     const std::string ui_language = data.value("ui_language", "");
+    if (ui_language == "auto") settings.ui_language = -1;
     for (int i = 0; i < kUiLanguages; ++i)
         if (ui_language == kUiLanguageCodes[i]) settings.ui_language = i;
     return settings;
@@ -587,6 +647,18 @@ json settings_json(const Settings& settings) {
                 {"nexus", settings.nexus},
                 {"players", settings.players},
                 {"touch", settings.touch},
+                {"buttons", settings.buttons},
+                {"invert_left", settings.invert_left},
+                {"invert_right", settings.invert_right},
+                {"curve", settings.curve},
+                {"gyro", settings.gyro},
+                {"gyro_speed", settings.gyro_speed},
+                {"gyro_invert", settings.gyro_invert},
+                {"upscale_style", settings.upscale_style},
+                {"link_notice", settings.link_notice},
+                {"pointer", settings.pointer},
+                {"split", settings.split},
+                {"handheld", settings.handheld},
                 {"ui_language", settings.ui_language < 0
                                     ? "auto"
                                     : kUiLanguageCodes[settings.ui_language]}};
@@ -609,10 +681,51 @@ json load_game_settings() {
     return games;
 }
 
-Settings settings_for(const App& app, const std::string& title_id) {
+// Played on the console's own screen, and not on a TV.
+bool is_handheld() {
+#ifdef __SWITCH__
+    return appletGetOperationMode() != AppletOperationMode_Console;
+#else
+    return std::getenv("GNX_HANDHELD") != nullptr;  // desktop testing
+#endif
+}
+
+// The settings that can be others for the handheld screen: what depends on the
+// screen, the speakers, or having the console in the hands.
+bool differs_handheld(const std::string& key) {
+    for (const char* one : {"quality", "volume", "smooth", "upscale",
+                            "upscale_style", "sharpness", "vibration", "gyro",
+                            "gyro_speed", "touch"})
+        if (key == one) return true;
+    return false;
+}
+
+Settings general_settings(const App& app, bool handheld) {
+    if (!handheld || !app.settings.split) return app.settings;
+    json changed = json::object();
+    for (const auto& item : app.settings.handheld.items())
+        if (differs_handheld(item.key())) changed[item.key()] = item.value();
+    return settings_from(changed, app.settings);
+}
+
+// The ones a game is played with: its own, and the general ones for the rest.
+Settings settings_for(const App& app, const std::string& title_id,
+                      bool handheld = is_handheld()) {
+    const Settings general = general_settings(app, handheld);
     auto own = app.game_settings.find(title_id);
-    return own == app.game_settings.end() ? app.settings
-                                          : settings_from(*own, app.settings);
+    return own == app.game_settings.end() ? general
+                                          : settings_from(*own, general);
+}
+
+// `key` as `set` has it, in the general settings or those of the handheld.
+void change_general_setting(App& app, const std::string& key,
+                            const Settings& set, bool handheld) {
+    const json value = settings_json(set)[key];
+    if (handheld && app.settings.split && differs_handheld(key))
+        app.settings.handheld[key] = value;
+    else
+        app.settings = settings_from(json{{key, value}}, app.settings);
+    save_settings(app.settings);
 }
 
 // `key` as `set` has it for this game; with no `set`, the general one again.
@@ -1661,12 +1774,32 @@ constexpr int kRowsVisible = 2;
 const char* kTabNames[kTabCount] = {"All games", "Browse", "Favorites",
                                     "History", "Consoles"};
 
-const char* kQualityLabels[3] = {"720p", "1080p", "1080p high bitrate"};
+const char* kQualityLabels[4] = {"720p", "1080p", "1080p high bitrate",
+                                 "1440p"};
 const char* kMappingLabels[2] = {"Positional (Switch A = Xbox B)",
                                  "Match labels (Switch A = Xbox A)"};
 const char* kSharpnessLabels[4] = {"Off", "Low", "Medium", "High"};
 const char* kUpscaleLabels[kUpscaleLevels] = {"Off", "1080p", "1440p", "2160p"};
 const int kUpscaleLines[kUpscaleLevels] = {0, 1080, 1440, 2160};
+const char* kUpscaleStyleLabels[2] = {"Clean", "Textured"};
+const char* kInvertLabels[kInvertModes] = {"No", "Up and down",
+                                           "Left and right", "Both"};
+// Travel to the power of this: over 1, the first half of it does less.
+const char* kCurveLabels[kCurves] = {"Very gentle", "Gentle", "Normal", "Quick",
+                                     "Very quick"};
+const float kCurveValues[kCurves] = {2.2f, 1.5f, 1.0f, 0.75f, 0.55f};
+const char* kGyroLabels[kGyroModes] = {"Off", "While aiming (LT)", "Always"};
+const char* kGyroSpeedLabels[kGyroSpeeds] = {"Very low", "Low", "Medium",
+                                             "High", "Very high"};
+// The turn, in degrees a second, that is the stick all the way.
+const float kGyroSpeedValues[kGyroSpeeds] = {360.0f, 240.0f, 160.0f, 110.0f,
+                                             70.0f};
+const char* kPadLabels[kPadButtons] = {
+    "A", "B", "X", "Y", "L3", "R3", "L", "R", "ZL", "ZR", "+", "-",
+    "D-pad left", "D-pad up", "D-pad right", "D-pad down"};
+const char* kXboxLabels[kXboxButtons] = {
+    "A", "B", "X", "Y", "LB", "RB", "LT", "RT", "Menu", "View", "L3", "R3",
+    "D-pad up", "D-pad down", "D-pad left", "D-pad right", "Nothing"};
 // Deadzone as a fraction of full stick travel. Below the threshold the axis
 // reports zero; above it, travel is rescaled so the stick still reaches full
 // deflection at the edge instead of just losing its first few percent.
@@ -1713,6 +1846,8 @@ void keep_awake(bool on) {
 void launch_stream(App& app, bool home) {
     app.launching_home = home && !app.consoles.empty();
     app.play_settings = settings_for(app, app.launch_game.title_id);
+    app.play_handheld = is_handheld();
+    app.pointer.hide();
     app.menu = {};
     app.touches.clear();
     app.finger_in_game = false;
@@ -1724,7 +1859,8 @@ void launch_stream(App& app, bool home) {
     app.engine->set_pacing(app.play_settings.smooth ? stream::VideoPacing::Smooth
                                                : stream::VideoPacing::Steady);
     app.engine->set_sharpness(app.play_settings.sharpness);
-    app.engine->set_upscale(kUpscaleLines[app.play_settings.upscale]);
+    app.engine->set_upscale(kUpscaleLines[app.play_settings.upscale],
+                            app.play_settings.upscale_style == 1);
     app.engine->set_debug_hud(app.play_settings.debug_hud != 0);
     app.engine->set_touch(app.play_settings.touch);
     if (app.launching_home)
@@ -1940,6 +2076,14 @@ std::string fit_text(App& app, std::string text, gfx::FontSize size,
 // What the library lists: the count on its top line.
 std::string library_counter(App& app);
 
+std::string clock_text() {
+    const std::time_t now = std::time(nullptr);
+    char text[8] = "";
+    if (const std::tm* tm = std::localtime(&now))
+        std::strftime(text, sizeof(text), "%H:%M", tm);
+    return text;
+}
+
 int battery_percent() {
 #ifdef __SWITCH__
     static bool ready = R_SUCCEEDED(psmInitialize());
@@ -2032,7 +2176,7 @@ std::string game_fact(App& app, const Game& game, const std::string& field) {
                : game.subscription ? tr("Needs Game Pass")
                                    : tr("Not available to this account");
     if (field == "source")
-        return std::string("xCloud ") + tr(kQualityLabels[app.settings.quality]);
+        return std::string("xCloud ") + tr(kQualityLabels[general_settings(app, is_handheld()).quality]);
     if (field == "played") return played_line(app, game);
     if (field == "line") {
         std::string line = is_continued(app, game) ? tr("Continue")
@@ -2179,7 +2323,7 @@ void draw_library(App& app, float dt) {
             app.settings.source == 2
                 ? console_label(app)
                 : std::string("xCloud · ") +
-                      tr(kQualityLabels[app.settings.quality]);
+                      tr(kQualityLabels[general_settings(app, is_handheld()).quality]);
         int lw = app.gfx.text_width(label, gfx::FontSize::Small);
         SDL_Rect chip = {right - (lw + 64), 48, lw + 64, 44};
         app.gfx.fill(chip, gfx::kSurface);
@@ -2215,6 +2359,7 @@ void draw_library(App& app, float dt) {
             app.gfx.text(power_label(console) + " · " + tr("local network"),
                          card.x + 72, card.y + 312, gfx::FontSize::Small,
                          gfx::kTextDim);
+            app.row_hits.push_back({card, i});
             if (focused) draw_focus_frames(app, card);
         }
     };
@@ -2229,6 +2374,7 @@ void draw_library(App& app, float dt) {
         bool active = static_cast<int>(app.tab) == t;
         int w = app.gfx.text(tr(kTabNames[t]), tx, 124, gfx::FontSize::Body,
                              active ? gfx::kText : gfx::kFaint);
+        app.row_hits.push_back({{tx - 16, 118, w + 32, 70}, t});
         if (active) app.gfx.fill({tx, 176, w, 5}, gfx::kAccent);
         tx += w + 44;
     }
@@ -2310,6 +2456,7 @@ void draw_library(App& app, float dt) {
         SDL_Rect card = {kGridX + column * (kCardW + kGapX),
                          kGridY + row * (kCardH + kGapY), kCardW, kCardH};
         if (card.y + 40 > kFooterY) break;
+        app.row_hits.push_back({card, index});
         if (index == app.cursor) {
             focused_slot = slot;
             continue;
@@ -2510,6 +2657,7 @@ void draw_filters(App& app) {
         SDL_Rect row = {kFilterGroupX, kFilterY + i * kFilterPitch,
                         kFilterGroupW, kFilterRowH};
         bool current = i == app.filter_row;
+        app.row_hits.push_back({row, i});
         draw_row(row, current, current && !app.filter_in_options);
         std::string title = tr("Sort by"), value;
         if (i == 0) {
@@ -2542,6 +2690,7 @@ void draw_filters(App& app) {
         SDL_Rect row = {kFilterOptionX, kFilterY + (i - first) * kFilterPitch,
                         kFilterOptionW, kFilterRowH};
         bool focused = app.filter_in_options && i == app.filter_option;
+        app.row_hits.push_back({row, i});
         draw_row(row, focused, focused);
 
         bool picked = app.filter_row == 0 &&
@@ -2608,6 +2757,7 @@ constexpr int kShotsShown = 3;
 constexpr int kShotW = (kPageW - (kShotsShown - 1) * kShotGap) / kShotsShown;
 constexpr int kShotH = kShotW * 9 / 16;
 constexpr int kTextLines = 18;  // of the description, on its own screen
+constexpr int kAchievementsShown = 8;
 
 // `text` as lines no wider than `width`; its own line ends are kept.
 std::vector<std::string> wrap_lines(App& app, const std::string& text,
@@ -2676,7 +2826,9 @@ void open_page(App& app, int game_index, bool random) {
     app.page_hits.clear();
     app.page_state = StorePages::State::None;
     Game& game = app.games[game_index];
-    app.store_pages->open(game.product_id, kUiLanguageLocales[ui_language()]);
+    app.achievements = nullptr;
+    app.store_pages->open(game.product_id, kUiLanguageLocales[ui_language()],
+                          app.auth->xbox_live_token());
     if (game.fresh) {  // seen: no longer new
         game.fresh = false;
         app.news.fresh.erase(game.product_id);
@@ -2771,6 +2923,76 @@ void draw_description(App& app, const std::string& title) {
     }
 }
 
+// "12 of 50 achievements, 340 of 1000 G"; empty if they are not known.
+std::string achievements_line(const App& app) {
+    if (!app.achievements || app.achievements->all.empty()) return "";
+    const AchievementList& list = *app.achievements;
+    return trf("{} of {} achievements", std::to_string(list.unlocked),
+               std::to_string(list.all.size())) +
+           (list.max_score > 0 ? "  ·  " + std::to_string(list.score) + "/" +
+                                     std::to_string(list.max_score) + " G"
+                               : "");
+}
+
+// The game's achievements on their own screen: the player's first.
+void draw_achievements(App& app, const std::string& title) {
+    app.gfx.text(fit_text(app, title, gfx::FontSize::Title,
+                          gfx::kWidth - 2 * kGridX),
+                 kGridX, 48, gfx::FontSize::Title, gfx::kText);
+    app.gfx.text(achievements_line(app), kGridX, 118, gfx::FontSize::Small,
+                 gfx::kFocus);
+    const std::vector<Achievement>& all = app.achievements->all;
+    const int count = static_cast<int>(all.size());
+    const int first = std::clamp(app.achievements_first, 0,
+                                 std::max(0, count - kAchievementsShown));
+    constexpr int kPitch = 98;
+    for (int i = first; i < std::min(count, first + kAchievementsShown); ++i) {
+        const Achievement& one = all[i];
+        const SDL_Rect row = {kGridX, 170 + (i - first) * kPitch,
+                              gfx::kWidth - 2 * kGridX, kPitch - 10};
+        app.gfx.fill(row, gfx::kSurface);
+        app.gfx.fill({row.x, row.y, 8, row.h},
+                     one.unlocked ? gfx::kFocus : gfx::kChip);
+        std::string state =
+            one.unlocked      ? (one.date.empty() ? tr("Unlocked")
+                                                  : pretty_date(one.date))
+            : one.percent > 0 ? std::to_string(one.percent) + " %"
+                              : "";
+        if (one.score > 0)
+            state += (state.empty() ? "" : "  ·  ") +
+                     std::to_string(one.score) + " G";
+        const int state_w = app.gfx.text_width(state, gfx::FontSize::Small);
+        app.gfx.text(state, row.x + row.w - 32 - state_w, row.y + 12,
+                     gfx::FontSize::Small,
+                     one.unlocked ? gfx::kFocus : gfx::kTextDim);
+        const bool hidden = one.secret && !one.unlocked;
+        app.gfx.text(fit_text(app,
+                              hidden ? tr("Secret achievement") : one.name,
+                              gfx::FontSize::Note, row.w - state_w - 110),
+                     row.x + 36, row.y + 8, gfx::FontSize::Note,
+                     one.unlocked ? gfx::kText : gfx::kTextDim);
+        app.gfx.text(fit_text(app,
+                              hidden ? tr("Keep playing to find out")
+                                     : one.description,
+                              gfx::FontSize::Small, row.w - 72),
+                     row.x + 36, row.y + 48, gfx::FontSize::Small,
+                     gfx::kFaint);
+    }
+    if (count > kAchievementsShown) {
+        const SDL_Rect bar = {gfx::kWidth - kMargin - 8, 170, 8,
+                              kAchievementsShown * kPitch - 10};
+        const int h = std::max(24, bar.h * kAchievementsShown / count);
+        app.gfx.fill(bar, gfx::kSurface);
+        app.gfx.fill({bar.x,
+                      bar.y + (bar.h - h) * first / (count - kAchievementsShown),
+                      bar.w, h},
+                     gfx::kAccent);
+        draw_hints(app, {{"▲ ▼", "Scroll"}, {"B", "Back"}});
+    } else {
+        draw_hints(app, {{"B", "Back"}});
+    }
+}
+
 // What the game costs in the store the app asks, with the discount if any.
 std::string price_text(const Game& game) {
     if (game.owned || game.price < 0) return "";
@@ -2806,6 +3028,8 @@ void draw_detail(App& app) {
     }
     if (page && app.page_view == PageView::Text)
         return draw_description(app, title);
+    if (app.page_view == PageView::Achievements && app.achievements)
+        return draw_achievements(app, title);
 
     SDL_Rect cover_rect = {kGridX, 110, 520, 780};
     const Covers::Image* cover = game_poster(app, game, cover_rect.h);
@@ -2864,7 +3088,7 @@ void draw_detail(App& app) {
            leaving_soon(game) ? dated("Leaves ", game.leaving) : "",
            price_text(game)},
           gfx::kFaint);
-    facts({played_line(app, game)}, gfx::kFocus);
+    facts({played_line(app, game), achievements_line(app)}, gfx::kFocus);
 
     // As much of the description as fits above the buttons.
     constexpr int kButtonsY = 548, kButtonH = 88;
@@ -2966,6 +3190,8 @@ void draw_detail(App& app) {
     std::vector<Hint> hints = {{"A", "Select", true},
                                {"-", "Game settings"}};
     if (have > 0) hints.push_back({"Y", "Description"});
+    if (app.achievements && !app.achievements->all.empty())
+        hints.push_back({"R", "Achievements"});
     if (app.page_random) hints.push_back({"LS", "Another game"});
     hints.push_back({"B", "Back"});
     draw_hints(app, hints);
@@ -2988,6 +3214,7 @@ void draw_source_picker(App& app) {
         bool focused = app.pick_cursor == i;
         SDL_Rect card = {x0 + i * (560 + 56), 300, 560, 440};
         app.gfx.fill(card, focused ? gfx::kSurfaceHi : gfx::kSurface);
+        app.row_hits.push_back({card, i});
 
         SDL_Rect icon = {card.x + 48, card.y + 56, 72, 72};
         app.gfx.fill(icon, i == 0 ? gfx::kAccent : gfx::kChip);
@@ -3005,7 +3232,7 @@ void draw_source_picker(App& app) {
                          gfx::FontSize::Note, gfx::kTextDim);
             app.gfx.fill({card.x + 48, card.y + 352, 12, 12}, gfx::kFocus);
             app.gfx.text(trf("Ready · {}",
-                             tr(kQualityLabels[app.settings.quality])),
+                             tr(kQualityLabels[general_settings(app, is_handheld()).quality])),
                          card.x + 72, card.y + 342, gfx::FontSize::Small,
                          gfx::kTextDim);
         } else {
@@ -3043,6 +3270,7 @@ void draw_accounts(App& app) {
     for (int i = 0; i < count; ++i) {
         SDL_Rect row = {120, 170 + i * pitch, gfx::kWidth - 240, 96};
         bool focused = i == app.accounts_cursor;
+        app.row_hits.push_back({row, i});
         app.gfx.fill(row, focused ? gfx::kSurfaceHi : gfx::kSurface);
         if (focused) {
             app.gfx.fill({row.x, row.y, 10, row.h}, gfx::kFocus);
@@ -3091,8 +3319,11 @@ void draw_accounts(App& app) {
 
 // The rows of Settings, in the order they are listed.
 enum class SettingId {
-    Style, Look, UiLanguage, Quality, Mapping, Vibration, Region, Language, Volume, Pacing,
-    Upscale, Sharpness, Deadzone, Nexus, Players, Touch, Source, DebugHud, Accounts, SignOut
+    Style, Look, UiLanguage, Pointer, Split, Quality, Mapping, Buttons,
+    InvertLeft, InvertRight, Curve, Deadzone, Gyro, GyroSpeed, GyroInvert,
+    Vibration, Region, Language, Volume, Pacing, Upscale, UpscaleStyle,
+    Sharpness, LinkNotice, Nexus, Players, Touch, Source, DebugHud, Accounts,
+    SignOut
 };
 
 struct SettingRow {
@@ -3120,8 +3351,52 @@ const char* game_setting_key(SettingId id) {
         case SettingId::Nexus: return "nexus";
         case SettingId::Players: return "players";
         case SettingId::Touch: return "touch";
+        case SettingId::Buttons: return "buttons";
+        case SettingId::InvertLeft: return "invert_left";
+        case SettingId::InvertRight: return "invert_right";
+        case SettingId::Curve: return "curve";
+        case SettingId::Gyro: return "gyro";
+        case SettingId::GyroSpeed: return "gyro_speed";
+        case SettingId::GyroInvert: return "gyro_invert";
+        case SettingId::UpscaleStyle: return "upscale_style";
         default: return "";
     }
+}
+
+// The same for all that are kept there.
+const char* setting_key(SettingId id) {
+    switch (id) {
+        case SettingId::UiLanguage: return "ui_language";
+        case SettingId::Pointer: return "pointer";
+        case SettingId::Split: return "split";
+        case SettingId::Region: return "region";
+        case SettingId::LinkNotice: return "link_notice";
+        case SettingId::Source: return "source";
+        case SettingId::DebugHud: return "debug_hud";
+        default: return game_setting_key(id);
+    }
+}
+
+// Those on screen in Settings: a game's, or the general ones.
+Settings shown_settings(const App& app) {
+    return settings_for(app, app.settings_game, app.settings_handheld);
+}
+
+// Keeps `key` as `set` has it, where Settings is showing it from.
+void change_shown_setting(App& app, const std::string& key,
+                          const Settings& set) {
+    if (app.settings_game.empty())
+        change_general_setting(app, key, set, app.settings_handheld);
+    else
+        change_game_setting(app, app.settings_game, key, &set);
+}
+
+void open_settings(App& app, Scene back, const std::string& game = "") {
+    app.settings_game = game;
+    if (!game.empty()) app.settings_cursor = 0;
+    app.settings_handheld = app.settings.split && is_handheld();
+    app.settings_return = back;
+    app.scene = Scene::Settings;
 }
 
 bool has_own_setting(const App& app, SettingId id) {
@@ -3130,7 +3405,9 @@ bool has_own_setting(const App& app, SettingId id) {
 }
 
 std::vector<SettingRow> setting_rows(const App& app) {
-    const Settings set = settings_for(app, app.settings_game);
+    const Settings set = shown_settings(app);
+    int changed = 0;
+    for (int to : button_map_from(set.buttons)) changed += to >= 0;
     std::vector<SettingRow> rows = {
         {SettingId::Style, "Style", app.skin.name(),
          "How the library looks: shelves, carousels, grids, lists. A opens the",
@@ -3144,12 +3421,49 @@ std::vector<SettingRow> setting_rows(const App& app) {
                              : kUiLanguageNames[set.ui_language],
          "The language of the menus. Automatic uses the console's.",
          "Games have a language of their own: see Game language."},
+        {SettingId::Pointer, "Mouse in the menus", tr(set.pointer ? "On" : "Off"),
+         "Slide a Joy-Con 2 on its edge over the table: R or ZR click (L or ZL",
+         "on the left one) and its stick goes up and down the lists."},
+        {SettingId::Split, "TV and handheld",
+         tr(set.split ? "Separate settings" : "The same settings"),
+         "Separate: picture, volume, vibration, gyro and touch are kept apart",
+         "for the TV and for the handheld screen. Y goes from one to the other."},
         {SettingId::Quality, "Stream quality", tr(kQualityLabels[set.quality]),
-         "Higher quality needs a stronger connection — 5 GHz",
-         "Wi-Fi or docked LAN is recommended for high bitrate."},
+         set.quality == 3
+             ? "Xbox gives 1440p with Game Pass Ultimate and only in some games;"
+             : "Higher quality needs a stronger connection — 5 GHz",
+         set.quality == 3
+             ? "the rest come in 1080p. It takes some 14 GB an hour."
+             : "Wi-Fi or docked LAN is recommended for high bitrate."},
         {SettingId::Mapping, "Button layout", tr(kMappingLabels[set.mapping]),
          "Positional keeps the Switch layout under your thumbs;",
          "match labels follows the printed A/B/X/Y letters."},
+        {SettingId::Buttons, "Change buttons",
+         changed ? trn("change", "changes", changed) : tr("None"),
+         "Choose what each button of the Switch is in the game.",
+         "It goes on top of the button layout.", true},
+        {SettingId::InvertLeft, "Invert left stick",
+         tr(kInvertLabels[set.invert_left]),
+         "The game gets the left stick the other way round.", ""},
+        {SettingId::InvertRight, "Invert right stick",
+         tr(kInvertLabels[set.invert_right]),
+         "The game gets the right stick the other way round: up and down is",
+         "the usual one for those who look as if flying a plane."},
+        {SettingId::Curve, "Stick sensitivity", tr(kCurveLabels[set.curve]),
+         "Gentle gives finer control near the center, to aim; quick gets to",
+         "full speed sooner. All the way is always all the way."},
+        {SettingId::Deadzone, "Stick deadzone", tr(kDeadzoneLabels[set.deadzone]),
+         "How far a stick must move off-center before it registers —",
+         "raise this if a stick drifts or creeps on its own at rest."},
+        {SettingId::Gyro, "Aim by moving", tr(kGyroLabels[set.gyro]),
+         "Turning the controller, or the console, moves the right stick.",
+         "While aiming: only with the game's LT pressed."},
+        {SettingId::GyroSpeed, "Motion sensitivity",
+         tr(kGyroSpeedLabels[set.gyro_speed]),
+         "How much the view turns for what the controller does. It adds up",
+         "with the sensitivity the game has for its right stick."},
+        {SettingId::GyroInvert, "Invert motion", tr(kInvertLabels[set.gyro_invert]),
+         "If the view goes the other way from the controller.", ""},
         {SettingId::Vibration, "Vibration", tr(kVibrationLabels[set.vibration]),
          "Rumble intensity for the game's vibration effects.",
          "High still leaves headroom to avoid the HD-rumble hum."},
@@ -3169,12 +3483,17 @@ std::vector<SettingRow> setting_rows(const App& app) {
         {SettingId::Upscale, "Upscaling", tr(kUpscaleLabels[set.upscale]),
          "Redraws the video with more lines (FSR 1) for a 1440p or 4K TV.",
          "The handheld screen is 1080p: there it only helps 720p video."},
+        {SettingId::UpscaleStyle, "Upscaling style",
+         tr(kUpscaleStyleLabels[set.upscale_style]),
+         "Clean smooths what it enlarges. Textured gives wood, stone and cloth",
+         "their grain back, and the noise of the video with it."},
         {SettingId::Sharpness, "Sharpness", tr(kSharpnessLabels[set.sharpness]),
          "Sharpens the streamed image, which is a touch soft at",
          "cloud bitrates. Low is subtle; High can ring on edges."},
-        {SettingId::Deadzone, "Stick deadzone", tr(kDeadzoneLabels[set.deadzone]),
-         "How far a stick must move off-center before it registers —",
-         "raise this if a stick drifts or creeps on its own at rest."},
+        {SettingId::LinkNotice, "Weak connection notice",
+         tr(set.link_notice ? "On" : "Off"),
+         "Says it over the game when the network is losing picture or sound,",
+         "to tell it apart from the game being slow."},
         {SettingId::Nexus, "Xbox button", tr(kNexusLabels[set.nexus]),
          "Which combo presses the Xbox guide button. L3 + R3",
          "conflicts with games that use both stick clicks."},
@@ -3185,12 +3504,19 @@ std::vector<SettingRow> setting_rows(const App& app) {
          "Experimental: one finger on the screen reaches the game, for",
          "those made for touch. Takes effect on next launch."},
     };
-    if (!kCanUpscale)
-        rows.erase(std::remove_if(rows.begin(), rows.end(),
-                                  [](const SettingRow& row) {
-                                      return row.id == SettingId::Upscale;
-                                  }),
-                   rows.end());
+    // Without those that would do nothing.
+    auto useless = [&set](const SettingRow& row) {
+        switch (row.id) {
+            case SettingId::Pointer: return !kHasPointer;
+            case SettingId::Upscale: return !kCanUpscale;
+            case SettingId::UpscaleStyle:
+                return !kCanUpscale || set.upscale == 0;
+            case SettingId::GyroSpeed:
+            case SettingId::GyroInvert: return set.gyro == 0;
+            default: return false;
+        }
+    };
+    rows.erase(std::remove_if(rows.begin(), rows.end(), useless), rows.end());
     if (!app.settings_game.empty()) {
         rows.erase(std::remove_if(rows.begin(), rows.end(),
                                   [](const SettingRow& row) {
@@ -3202,6 +3528,11 @@ std::vector<SettingRow> setting_rows(const App& app) {
                 row.value = trf("{} (general)", row.value);
         return rows;
     }
+    if (app.settings.split)
+        for (SettingRow& row : rows)
+            if (differs_handheld(setting_key(row.id)))
+                row.value += std::string("  ·  ") +
+                             tr(app.settings_handheld ? "Handheld" : "TV");
     if (!app.consoles.empty())  // only with a linked console
         rows.push_back({SettingId::Source, "Preferred source",
                         set.source == 2   ? console_label(app)
@@ -3232,7 +3563,13 @@ std::vector<SettingRow> setting_rows(const App& app) {
 
 void draw_settings(App& app) {
     const int owner = find_game(app, app.settings_game);
-    app.gfx.text(owner < 0 ? std::string(tr("Settings"))
+    app.gfx.text(owner < 0 ? tr("Settings") +
+                                 (app.settings.split
+                                      ? std::string("  ·  ") +
+                                            tr(app.settings_handheld
+                                                   ? "Handheld"
+                                                   : "TV")
+                                      : std::string())
                            : fit_text(app,
                                       trf("Only for {}",
                                           shown_name(app.games[owner])),
@@ -3252,8 +3589,11 @@ void draw_settings(App& app) {
     // edge, and dots mark hidden rows. Up to 7 rows keeps the original 108/92.
     constexpr int kVisibleRows = 8;
     int shown = std::min(static_cast<int>(rows.size()), kVisibleRows);
-    int first = std::clamp(app.settings_cursor - (kVisibleRows - 1), 0,
-                           static_cast<int>(rows.size()) - shown);
+    // It moves only as far as needed to have the cursor in it.
+    int& first = app.settings_first;
+    first = std::clamp(first, app.settings_cursor - (kVisibleRows - 1),
+                       app.settings_cursor);
+    first = std::clamp(first, 0, static_cast<int>(rows.size()) - shown);
     int pitch = shown <= 6 ? 108 : shown <= 7 ? 92 : 78;
     int row_h = shown <= 7 ? 96 : 70;
     if (first > 0)
@@ -3268,6 +3608,7 @@ void draw_settings(App& app) {
                         row_h};
         int text_y = row.y + (row.h - 44) / 2;
         bool focused = i == app.settings_cursor;
+        app.row_hits.push_back({row, i});
         // Row-focus variant (card 1g): wide elements don't scale — surface
         // lift + 10px side bar + 4px border + one glow frame instead.
         app.gfx.fill(row, focused ? gfx::kSurfaceHi : gfx::kSurface);
@@ -3293,6 +3634,7 @@ void draw_settings(App& app) {
             int vx = row.x + row.w - 44 - vw;
             app.gfx.text("‹", vx - 56, text_y, gfx::FontSize::Body,
                          gfx::kTextDim);
+            app.row_hits.push_back({{vx - 80, row.y, 70, row.h}, i, -1});
             app.gfx.text(rows[i].value, vx, text_y, gfx::FontSize::Body,
                          gfx::kFocus);
             app.gfx.text("›", row.x + row.w - 44 + 20, text_y,
@@ -3351,116 +3693,135 @@ void draw_settings(App& app) {
         hints.insert(hints.begin(), {"A", "All styles", true});
     if (has_own_setting(app, current.id))
         hints.insert(hints.begin() + 1, {"X", "As in general"});
+    if (app.settings.split)
+        hints.insert(hints.end() - 1,
+                     {"Y", app.settings_handheld ? "See the TV's"
+                                                 : "See the handheld's"});
     draw_hints(app, hints);
     app.gfx.text(about, kMargin, kFooterY + 26, gfx::FontSize::Small,
                  update.empty() ? gfx::kFaint : gfx::kWarn);
 }
 
-#ifdef GNX_NATIVE_STREAM
-// mapping 0: positional (Switch east button -> Xbox east button).
-// mapping 1: match labels (Switch A -> Xbox A).
-// What a controller has pressed: a bit per kBtn..., and its sticks as SDL has
-// them (left x, left y, right x, right y; down is positive).
-struct PadView {
-    Uint32 buttons = 0;
-    float axes[4] = {};
-};
+// What the controller does in the game, with these settings.
+PadShape pad_shape(const Settings& set) {
+    PadShape shape;
+    shape.mapping = set.mapping;
+    shape.buttons = button_map_from(set.buttons);
+    shape.deadzone = kDeadzoneValues[set.deadzone];
+    shape.curve = kCurveValues[set.curve];
+    shape.invert_left = set.invert_left;
+    shape.invert_right = set.invert_right;
+    shape.nexus = set.nexus;
+    return shape;
+}
 
+// Scene::Buttons: the Switch's buttons in two columns, and what each one is.
+void draw_buttons(App& app) {
+    const PadShape shape = pad_shape(shown_settings(app));
+    const int owner = find_game(app, app.settings_game);
+    std::string title = tr("Change buttons");
+    if (owner >= 0) title += "  ·  " + shown_name(app.games[owner]);
+    app.gfx.text(fit_text(app, title, gfx::FontSize::Title,
+                          gfx::kWidth - 2 * kMargin),
+                 kMargin, 48, gfx::FontSize::Title, gfx::kText);
+    constexpr int kRows = kPadButtons / 2, kW = 820, kPitch = 82;
+    for (int i = 0; i < kPadButtons; ++i) {
+        const SDL_Rect row = {120 + i / kRows * (kW + 40),
+                              160 + i % kRows * kPitch, kW, 72};
+        const bool focused = i == app.buttons_cursor;
+        const bool changed = shape.buttons[i] >= 0;
+        app.row_hits.push_back({row, i});
+        app.gfx.fill(row, focused ? gfx::kSurfaceHi : gfx::kSurface);
+        if (focused) {
+            app.gfx.fill({row.x, row.y, 10, row.h}, gfx::kFocus);
+            app.gfx.frame(row, gfx::kFocus, 4);
+        }
+        app.gfx.text(tr(kPadLabels[i]), row.x + 40, row.y + 14,
+                     gfx::FontSize::Body, gfx::kText);
+        const std::string value =
+            tr(kXboxLabels[static_cast<int>(xbox_button(shape, i))]);
+        const int vx = row.x + row.w - 60 -
+                       app.gfx.text_width(value, gfx::FontSize::Body);
+        app.gfx.text(value, vx, row.y + 14, gfx::FontSize::Body,
+                     changed   ? gfx::kWarn
+                     : focused ? gfx::kFocus
+                               : gfx::kAccent);
+        if (!focused) continue;
+        app.gfx.text("‹", vx - 56, row.y + 14, gfx::FontSize::Body,
+                     gfx::kTextDim);
+        app.gfx.text("›", row.x + row.w - 40, row.y + 14, gfx::FontSize::Body,
+                     gfx::kTextDim);
+        app.row_hits.push_back({{vx - 80, row.y, 70, row.h}, i, -1});
+    }
+    app.gfx.text(tr("On the left the Switch's button; on the right, what the "
+                    "game gets. The combinations of this app (leave, menu) "
+                    "stay where they are."),
+                 120, 860, gfx::FontSize::Small, gfx::kTextDim);
+    std::vector<Hint> hints = {{"◀ ▶", "Change"}};
+    if (shape.buttons[app.buttons_cursor] >= 0)
+        hints.push_back({"X", "As it was"});
+    if (shape.buttons != no_button_changes())
+        hints.push_back({"Y", "All as they were"});
+    hints.push_back({"B", "Back"});
+    draw_hints(app, hints);
+}
+
+#ifdef GNX_NATIVE_STREAM
 PadView pad_view(SDL_Joystick* joystick) {
     PadView view;
     if (!joystick) return view;
-    for (int i = 0; i < 16; ++i)
+    for (int i = 0; i < kPadButtons; ++i)
         if (SDL_JoystickGetButton(joystick, i)) view.buttons |= 1u << i;
     for (int i = 0; i < 4; ++i)
         view.axes[i] = SDL_JoystickGetAxis(joystick, i) / 32767.0f;
     return view;
 }
 
-xcloud::GamepadFrame read_gamepad(const PadView& pad, int player, int mapping,
-                                  float deadzone, int nexus_mode) {
-    xcloud::GamepadFrame frame;
-    frame.index = static_cast<uint8_t>(player);
-    auto button = [&](int index) { return (pad.buttons >> index & 1) != 0; };
-    if (mapping == 0) {
-        frame.b = button(kBtnA);       // Switch A (east)  -> Xbox B
-        frame.a = button(kBtnB);       // Switch B (south) -> Xbox A
-        frame.y = button(kBtnX);       // Switch X (north) -> Xbox Y
-        frame.x = button(kBtnY);       // Switch Y (west)  -> Xbox X
-    } else {
-        frame.a = button(kBtnA);
-        frame.b = button(kBtnB);
-        frame.x = button(kBtnX);
-        frame.y = button(kBtnY);
+// How player 1's controller is being moved, or the console itself if it has
+// its Joy-Con on. False: it has no sensors, or they are not heard from.
+bool read_motion(Motion& motion) {
+#ifdef __SWITCH__
+    static HidSixAxisSensorHandle handles[4];  // handheld, Pro, left, right
+    static bool started = false;
+    if (!started) {
+        started = true;
+        hidGetSixAxisSensorHandles(&handles[0], 1, HidNpadIdType_Handheld,
+                                   HidNpadStyleTag_NpadHandheld);
+        hidGetSixAxisSensorHandles(&handles[1], 1, HidNpadIdType_No1,
+                                   HidNpadStyleTag_NpadFullKey);
+        hidGetSixAxisSensorHandles(&handles[2], 2, HidNpadIdType_No1,
+                                   HidNpadStyleTag_NpadJoyDual);
+        for (const HidSixAxisSensorHandle& handle : handles)
+            hidStartSixAxisSensor(handle);
     }
-    frame.left_shoulder = button(kBtnL);
-    frame.right_shoulder = button(kBtnR);
-    frame.left_trigger = button(kBtnZL) ? 1.0f : 0.0f;
-    frame.right_trigger = button(kBtnZR) ? 1.0f : 0.0f;
-    frame.menu = button(kBtnPlus);
-    frame.view = button(kBtnMinus);
-    frame.left_thumb = button(4);
-    frame.right_thumb = button(5);
-    frame.dpad_left = button(kBtnLeft);
-    frame.dpad_up = button(kBtnUp);
-    frame.dpad_right = button(kBtnRight);
-    frame.dpad_down = button(kBtnDown);
-    // Xbox guide (nexus) button, per the "Xbox button" setting (#59). Every
-    // mode sacrifices a different input; see kNexusLabels.
-    switch (nexus_mode) {
-        case 0:  // both stick clicks together
-            if (frame.left_thumb && frame.right_thumb) {
-                frame.nexus = true;
-                frame.left_thumb = frame.right_thumb = false;
-            }
-            break;
-        case 1:  // ZL + ZR + Plus; stick clicks reach the game untouched
-            if (frame.left_trigger > 0 && frame.right_trigger > 0 &&
-                frame.menu) {
-                frame.nexus = true;
-                frame.menu = false;
-            }
-            break;
-        case 2: {  // hold View ~0.7 s = guide; a short press stays View but
-                   // is delivered on release (held back until the hold is
-                   // known to be short), stretched a few frames so the
-                   // server's edge detector cannot miss it.
-            static Uint32 down_since[4] = {};
-            static int tap_frames[4] = {};
-            Uint32& view_down_since = down_since[player & 3];
-            int& view_tap_frames = tap_frames[player & 3];
-            bool view_now = frame.view;
-            frame.view = false;
-            Uint32 now = SDL_GetTicks();
-            if (view_now) {
-                if (!view_down_since) view_down_since = now;
-                if (now - view_down_since >= 700) frame.nexus = true;
-            } else {
-                if (view_down_since && now - view_down_since < 700)
-                    view_tap_frames = 4;
-                view_down_since = 0;
-            }
-            if (view_tap_frames > 0) {
-                --view_tap_frames;
-                frame.view = true;
-            }
-            break;
-        }
-        default:  // Off: nothing intercepted, no guide button
-            break;
-    }
-    auto axis = [&](int index) { return pad.axes[index]; };
-    // Radial deadzone per stick: kill drift near center, then rescale the
-    // remaining travel so full deflection still reaches 1.0 instead of
-    // starting a little short of it.
-    auto with_deadzone = [&](float x, float y) {
-        float mag = std::sqrt(x * x + y * y);
-        if (mag < deadzone || mag < 0.0001f) return std::pair<float, float>{0.0f, 0.0f};
-        float scale = std::min(1.0f, (mag - deadzone) / (1.0f - deadzone)) / mag;
-        return std::pair<float, float>{x * scale, y * scale};
+    int from, or_else = -1;
+    const u32 first = hidGetNpadStyleSet(HidNpadIdType_No1);
+    if (hidGetNpadStyleSet(HidNpadIdType_Handheld) &
+        HidNpadStyleTag_NpadHandheld)
+        from = 0;
+    else if (first & HidNpadStyleTag_NpadFullKey)
+        from = 1;
+    else if (first & HidNpadStyleTag_NpadJoyDual)
+        from = 3, or_else = 2;  // the right one aims
+    else
+        return false;
+    HidSixAxisSensorState state;
+    auto read = [&state](int which) {
+        state = {};
+        return which >= 0 &&
+               hidGetSixAxisSensorStates(handles[which], &state, 1) > 0 &&
+               (state.attributes & HidSixAxisSensorAttribute_IsConnected);
     };
-    std::tie(frame.left_x, frame.left_y) = with_deadzone(axis(0), axis(1));
-    std::tie(frame.right_x, frame.right_y) = with_deadzone(axis(2), axis(3));
-    return frame;
+    if (!read(from) && !read(or_else)) return false;
+    motion = {{state.angular_velocity.x, state.angular_velocity.y,
+               state.angular_velocity.z},
+              {state.acceleration.x, state.acceleration.y,
+               state.acceleration.z}};
+    return true;
+#else
+    (void)motion;
+    return false;
+#endif
 }
 
 // Drain the newest rumble command from the engine and drive the motors, then
@@ -3694,6 +4055,14 @@ void draw_stream(App& app, SDL_Joystick* joystick) {
     app.gfx.text_centered(stream_status(app.engine->status()), gfx::kWidth / 2, 664,
                           gfx::FontSize::Note, gfx::kTextDim);
 
+    const int wait = app.engine->wait_seconds();
+    if (wait >= 0)
+        app.gfx.text_centered(
+            wait == 0 ? std::string(tr("It should be your turn any moment now"))
+                      : trf("Xbox estimates a wait of {} min",
+                            std::to_string((wait + 59) / 60)),
+            gfx::kWidth / 2, 700, gfx::FontSize::Small, gfx::kWarn);
+
     int phase = stream_phase(app.engine->status());
     SDL_Rect track = {gfx::kWidth / 2 - 280, 736, 560, 6};
     app.gfx.fill(track, gfx::kChip);
@@ -3796,15 +4165,33 @@ struct Input {
     int swipe_rows = 0;            // vertical swipe -> grid rows to scroll
     int swipe_cols = 0;            // horizontal swipe -> games to go along
     std::vector<xcloud::TouchEvent> fingers;  // the first finger, as it moves
+    bool pointer = false;  // the tap is a click of the pointer
 };
 
-Input poll_input(SDL_Joystick*& joystick) {
+// A tap on one of the rows drawn. True: do what the row does; with a finger
+// the first tap only goes to it. `step` is -1 on its ‹.
+bool tap_row(const App& app, const Input& input, int& cursor, int& step) {
+    step = 1;
+    if (!input.touch) return false;
+    const SDL_Point at = {input.touch_x, input.touch_y};
+    for (auto hit = app.row_hits.rbegin(); hit != app.row_hits.rend(); ++hit) {
+        if (!SDL_PointInRect(&at, &hit->rect)) continue;
+        const bool there = cursor == hit->index;
+        cursor = hit->index;
+        if (hit->step) step = hit->step;
+        return there || input.pointer;
+    }
+    return false;
+}
+
+Input poll_input(SDL_Joystick*& joystick, Pointer& pointer) {
     Input input;
     static float s_touch_down_x = 0, s_touch_down_y = 0;
     static bool s_touching = false;
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
         if (event.type == SDL_QUIT) input.quit = true;
+        pointer.event(event);
         // Controller hotplug. Detaching the Joy-Cons mid-game (or pairing a
         // Pro Controller) re-enumerates the controller: the handle opened at
         // startup goes dead and every button read returns 0 forever -- the
@@ -4028,13 +4415,117 @@ Input poll_input(SDL_Joystick*& joystick) {
     return input;
 }
 
+// The console's mouse is young: should it ever bring the app down, the app must
+// still open the next time, to be updated at least. A file says that the mouse
+// was being started; found there later, the mouse is turned off in Settings.
+bool pointer_safe(App& app) {
+    static enum { Untried, Starting, Fine } state = Untried;
+    static Uint32 since = 0;
+    if (state == Fine) return true;
+    const std::string mark = data_path("pointer-starting");
+    if (state == Untried) {
+        // Not before the library is there: it takes nothing from getting in.
+        if (app.scene == Scene::Splash || app.scene == Scene::SignIn ||
+            app.scene == Scene::LoadingLibrary)
+            return false;
+        if (std::ifstream(mark)) {
+            std::remove(mark.c_str());
+            app.settings.pointer = false;
+            save_settings(app.settings);
+            return false;
+        }
+        std::ofstream(mark) << "1";
+        since = SDL_GetTicks();
+        state = Starting;
+    } else if (SDL_GetTicks() - since > 1500) {
+        std::remove(mark.c_str());
+        state = Fine;
+    }
+    return true;
+}
+
+// The pointer's part of a frame's input. While it is out, L, R, ZL and ZR are
+// its buttons, and only that; any other one puts it away.
+void use_pointer(App& app, Input& input) {
+    if (!kHasPointer || !app.settings.pointer || !pointer_safe(app) ||
+        (app.scene == Scene::Stream && !app.menu.open)) {
+        app.pointer.hide();
+        return;
+    }
+    const Uint32 now = SDL_GetTicks();
+    const Pointer::Frame frame = app.pointer.update(now);
+    if (!app.pointer.shown()) return;
+    if (app.pointer.wheeling(now))  // its stick is the wheel
+        input.up = input.down = input.left = input.right = false;
+    if (input.a || input.b || input.x || input.y || input.up || input.down ||
+        input.left || input.right || input.plus || input.minus ||
+        input.stick || input.lstick || input.touch) {
+        app.pointer.hide();
+        return;
+    }
+    input.l = input.r = input.zl = input.zr = false;
+    if (frame.click) {
+        input.touch = input.pointer = true;
+        input.touch_x = app.pointer.x();
+        input.touch_y = app.pointer.y();
+    }
+    if (frame.wheel != 0) {
+        // Along what is listed: most things go down, some shelves sideways.
+        const bool sideways =
+            (app.scene == Scene::Library && !app.skin.classic() &&
+             !app.skin.vertical()) ||
+            (app.scene == Scene::Detail && app.page_view == PageView::Shot);
+        (frame.wheel > 0 ? (sideways ? input.right : input.down)
+                         : (sideways ? input.left : input.up)) = true;
+    }
+}
+
+// The outline of what a click would reach, and the arrow over everything.
+void draw_pointer(App& app) {
+    if (!app.pointer.shown()) return;
+    const SDL_Point at = {app.pointer.x(), app.pointer.y()};
+    SDL_Rect found = {};
+    for (const HintHit& hit : app.hint_hits)
+        if (SDL_PointInRect(&at, &hit.rect)) found = hit.rect;
+    for (const RowHit& hit : app.row_hits)
+        if (SDL_PointInRect(&at, &hit.rect)) found = hit.rect;
+    if (app.scene == Scene::Detail)
+        for (const App::PageHit& hit : app.page_hits)
+            if (SDL_PointInRect(&at, &hit.rect)) found = hit.rect;
+    if (app.scene == Scene::Library && !app.skin.classic())
+        if (const Skin::Hit* hit = app.skin.hit(at.x, at.y))
+            found = {static_cast<int>(hit->x0 * 1.5f),
+                     static_cast<int>(hit->y0 * 1.5f),
+                     static_cast<int>((hit->x1 - hit->x0) * 1.5f),
+                     static_cast<int>((hit->y1 - hit->y0) * 1.5f)};
+    if (app.scene == Scene::Styles || app.scene == Scene::Look)
+        app.skin.panel_row(at.x, at.y, &found);
+    if (found.w > 0)
+        app.gfx.frame({found.x - 4, found.y - 4, found.w + 8, found.h + 8},
+                      gfx::kFocus, 4);
+
+    constexpr int kUnit = 3;
+    auto arrow = [&](int edge, gfx::Color color) {
+        auto bar = [&](int left, int row, int width) {
+            app.gfx.fill({at.x + (left - edge) * kUnit,
+                          at.y + (row - edge) * kUnit,
+                          (width + 2 * edge) * kUnit, (1 + 2 * edge) * kUnit},
+                         color);
+        };
+        for (int row = 0; row < 12; ++row) bar(0, row, row + 1);
+        for (int row = 10; row < 16; ++row) bar(4 + (row - 10) / 2, row, 3);
+    };
+    arrow(1, {13, 13, 13});
+    arrow(0, {255, 255, 255});
+}
+
 // poll_input() reports one step per press; lists and shelves also want
 // hold-to-scroll: while a direction is held, this presses it again and again.
-void repeat_held(SDL_Joystick* joystick, Input& input) {
+void repeat_held(App& app, SDL_Joystick* joystick, Input& input) {
     static int last = 0;
     static Uint32 next = 0;
     int held = 0;  // 1 down, 2 up, 3 right, 4 left
-    if (joystick) {
+    if (joystick && !app.pointer.shown()) {
         int x = SDL_JoystickGetAxis(joystick, 0);
         int y = SDL_JoystickGetAxis(joystick, 1);
         if (SDL_JoystickGetButton(joystick, kBtnDown) || y > 16000) held = 1;
@@ -4088,7 +4579,7 @@ void press_page_button(App& app, const Game& game) {
 
 // One frame of input for the page and what opens over it.
 void update_detail(App& app, Input input, SDL_Joystick* joystick) {
-    repeat_held(joystick, input);
+    repeat_held(app, joystick, input);
     const Game* game = page_game(app);
     if (!game) {
         app.scene = Scene::Library;
@@ -4097,11 +4588,25 @@ void update_detail(App& app, Input input, SDL_Joystick* joystick) {
     const StorePage* page = store_page(app, *game);
     const int shots = page ? static_cast<int>(page->screenshots.size()) : 0;
 
+    app.achievements = app.store_pages->achievements(
+        game->product_id, kUiLanguageLocales[ui_language()]);
     if (app.page_view == PageView::Shot) {
         const int step = (input.right || input.r || input.swipe_cols > 0) -
                          (input.left || input.l || input.swipe_cols < 0);
         if (shots > 0) app.shot_cursor = (app.shot_cursor + step + shots) % shots;
         if (input.b || input.a || input.touch) app.page_view = PageView::Page;
+        return;
+    }
+    if (app.page_view == PageView::Achievements) {
+        const int count = app.achievements
+                              ? static_cast<int>(app.achievements->all.size())
+                              : 0;
+        app.achievements_first = std::clamp(
+            app.achievements_first + input.down - input.up +
+                input.swipe_rows * 4 +
+                (input.r - input.l) * (kAchievementsShown - 1),
+            0, std::max(0, count - kAchievementsShown));
+        if (input.b || input.a || count == 0) app.page_view = PageView::Page;
         return;
     }
     if (app.page_view == PageView::Text) {
@@ -4132,13 +4637,12 @@ void update_detail(App& app, Input input, SDL_Joystick* joystick) {
         app.page_view = PageView::Text;
         return;
     }
-    if (input.minus) {
-        app.settings_game = game->title_id;
-        app.settings_cursor = 0;
-        app.settings_return = Scene::Detail;
-        app.scene = Scene::Settings;
+    if (input.r && app.achievements && !app.achievements->all.empty()) {
+        app.achievements_first = 0;
+        app.page_view = PageView::Achievements;
         return;
     }
+    if (input.minus) return open_settings(app, Scene::Detail, game->title_id);
     if (input.x) {  // as in the library
         toggle_favorite(app, game->title_id);
         apply_filter(app);
@@ -4159,14 +4663,15 @@ void update_detail(App& app, Input input, SDL_Joystick* joystick) {
 
 enum class MenuRow {
     Resume, Volume, Sharpness, Vibration, Buttons, Stats, XboxButton, Leave,
-    Upscale  // kMenuOrder says where each one goes
+    Upscale, UpscaleStyle, Gyro  // kMenuOrder says where each one goes
 };
 constexpr MenuRow kMenuOrder[] = {
     MenuRow::Resume, MenuRow::Volume,
 #if !defined(__SWITCH__) || defined(__SWITCH2__)  // as kCanUpscale
-    MenuRow::Upscale,
+    MenuRow::Upscale, MenuRow::UpscaleStyle,
 #endif
-    MenuRow::Sharpness, MenuRow::Vibration, MenuRow::Buttons, MenuRow::Stats,
+    MenuRow::Sharpness, MenuRow::Gyro, MenuRow::Vibration, MenuRow::Buttons,
+    MenuRow::Stats,
     MenuRow::XboxButton, MenuRow::Leave};
 constexpr int kMenuRows = static_cast<int>(std::size(kMenuOrder));
 
@@ -4174,7 +4679,9 @@ constexpr int kMenuRows = static_cast<int>(std::size(kMenuOrder));
 // four short lines, the room there is over the video.
 std::string menu_text(const App& app) {
     const Settings& set = app.play_settings;
-    auto row_text = [&](int index, bool chosen) {
+    auto row_text = [&](int index, int line) {
+        const bool chosen = line == 2;
+        const char* other = app.menu.pointed == line ? "» " : "   ";
         std::string label, value;
         switch (kMenuOrder[index]) {
             case MenuRow::Resume: label = tr("Back to the game"); break;
@@ -4186,6 +4693,14 @@ std::string menu_text(const App& app) {
             case MenuRow::Upscale:
                 label = tr("Upscaling");
                 value = tr(kUpscaleLabels[set.upscale]);
+                break;
+            case MenuRow::UpscaleStyle:
+                label = tr("Upscaling style");
+                value = tr(kUpscaleStyleLabels[set.upscale_style]);
+                break;
+            case MenuRow::Gyro:
+                label = tr("Aim by moving");
+                value = tr(kGyroLabels[set.gyro]);
                 break;
             case MenuRow::Sharpness:
                 label = tr("Sharpness");
@@ -4206,16 +4721,18 @@ std::string menu_text(const App& app) {
             case MenuRow::XboxButton: label = tr("Press the Xbox button"); break;
             case MenuRow::Leave: label = tr("Leave the game"); break;
         }
-        if (value.empty()) return (chosen ? "> " : "   ") + label;
+        if (value.empty()) return (chosen ? "> " : other) + label;
         return chosen ? "> " + label + "  < " + value + " >"
-                      : "   " + label + ": " + value;
+                      : other + label + ": " + value;
     };
     const int row = app.menu.row;
-    return "NXCloud Gaming   " + std::to_string(row + 1) + "/" +
-           std::to_string(kMenuRows) + "\n" +
-           row_text((row + kMenuRows - 1) % kMenuRows, false) + "\n" +
-           row_text(row, true) + "\n" +
-           row_text((row + 1) % kMenuRows, false);
+    const int battery = battery_percent();
+    return clock_text() +
+           (battery < 0 ? std::string()
+                        : "    " + trf("Battery {} %", std::to_string(battery))) +
+           "    " + std::to_string(row + 1) + "/" + std::to_string(kMenuRows) +
+           "\n" + row_text((row + kMenuRows - 1) % kMenuRows, 1) + "\n" +
+           row_text(row, 2) + "\n" + row_text((row + 1) % kMenuRows, 3);
 }
 
 // Keeps a setting changed from the menu where it came from: in the game's own,
@@ -4226,16 +4743,26 @@ void keep_play_setting(App& app, const std::string& key) {
         change_game_setting(app, app.launch_game.title_id, key,
                             &app.play_settings);
     } else {
-        const json all = settings_json(app.play_settings);
-        app.settings = settings_from(json{{key, all[key]}}, app.settings);
-        save_settings(app.settings);
+        change_general_setting(app, key, app.play_settings, is_handheld());
     }
 }
 
 // One frame of input for the menu. True: leave the game.
-bool update_menu(App& app, const Input& input) {
+bool update_menu(App& app, Input input) {
     StreamMenu& menu = app.menu;
     Settings& set = app.play_settings;
+    menu.pointed = -1;
+    if (app.pointer.shown()) {
+        // The panel is in the corner, with its four lines: see kHudQuad.
+        const int x = app.pointer.x(), y = app.pointer.y();
+        if (x >= 19 && x < 576 && y >= 19 && y < 184)
+            menu.pointed = std::clamp((y - 19) / 40, 0, 3);
+        if (input.pointer) {
+            if (menu.pointed == 1) input.up = true;
+            else if (menu.pointed == 3) input.down = true;
+            else if (menu.pointed == 2) input.a = true;
+        }
+    }
     menu.row = (menu.row + (input.down ? 1 : 0) - (input.up ? 1 : 0) +
                 kMenuRows) % kMenuRows;
     const MenuRow row = kMenuOrder[menu.row];
@@ -4251,12 +4778,24 @@ bool update_menu(App& app, const Input& input) {
     if (step != 0) {
         switch (row) {
             case MenuRow::Volume:
-                set.volume = std::clamp(set.volume + step * 0.5f, 0.5f, 4.0f);
+                // A comes round, for who has only that.
+                set.volume = input.a && set.volume >= 4.0f
+                                 ? 0.5f
+                                 : std::clamp(set.volume + step * 0.5f, 0.5f,
+                                              4.0f);
                 keep_play_setting(app, "volume");
                 break;
             case MenuRow::Upscale:
                 turn(set.upscale, kUpscaleLevels);
                 keep_play_setting(app, "upscale");
+                break;
+            case MenuRow::UpscaleStyle:
+                turn(set.upscale_style, 2);
+                keep_play_setting(app, "upscale_style");
+                break;
+            case MenuRow::Gyro:
+                turn(set.gyro, kGyroModes);
+                keep_play_setting(app, "gyro");
                 break;
             case MenuRow::Sharpness:
                 turn(set.sharpness, 4);
@@ -4317,10 +4856,8 @@ void send_other_players(App& app) {
         view.axes[1] = -left.y / 32767.0f;
         view.axes[2] = right.x / 32767.0f;
         view.axes[3] = -right.y / 32767.0f;
-        app.engine->send_gamepad(
-            read_gamepad(view, i, app.play_settings.mapping,
-                         kDeadzoneValues[app.play_settings.deadzone],
-                         app.play_settings.nexus));
+        app.engine->send_gamepad(read_gamepad(
+            view, i, pad_shape(app.play_settings), SDL_GetTicks()));
     }
 #else
     (void)app;
@@ -4332,10 +4869,22 @@ void send_input(App& app, SDL_Joystick* joystick) {
     const PadView view = pad_view(joystick);
     if (!view.buttons) app.menu.swallow = false;
     xcloud::GamepadFrame frame;  // nothing pressed
-    if (!app.menu.open && !app.menu.swallow)
-        frame = read_gamepad(view, 0, app.play_settings.mapping,
-                             kDeadzoneValues[app.play_settings.deadzone],
-                             app.play_settings.nexus);
+    const Settings& set = app.play_settings;
+    if (!app.menu.open && !app.menu.swallow) {
+        frame = read_gamepad(view, 0, pad_shape(set), SDL_GetTicks());
+        static GyroAim gyro;
+        Motion motion;
+        if (set.gyro != 0 && read_motion(motion)) {
+            // Always followed, to know which way is up when it is needed.
+            GyroAim::Aim aim = gyro.update(motion);
+            if (set.gyro_invert & 1) aim.up = -aim.up;
+            if (set.gyro_invert & 2) aim.right = -aim.right;
+            if (set.gyro == 2 || frame.left_trigger > 0)
+                add_aim(frame, aim, kGyroSpeedValues[set.gyro_speed]);
+        } else {
+            gyro.reset();
+        }
+    }
     if (static_cast<Sint32>(app.menu.nexus_until - SDL_GetTicks()) > 0 &&
         app.menu.nexus_until)
         frame.nexus = true;
@@ -4364,7 +4913,7 @@ void queue_touches(App& app, const Input& input) {
 
 // One frame of input for the panel.
 void update_filters(App& app, Input input, SDL_Joystick* joystick) {
-    repeat_held(joystick, input);
+    repeat_held(app, joystick, input);
     if (input.minus) return close_filters(app);
     if (input.lstick) {  // out of what is picked
         close_filters(app);
@@ -4447,8 +4996,8 @@ void tap_skin(App& app, Input& input, int& cursor, int count) {
     const Skin::Hit* hit = app.skin.hit(input.touch_x, input.touch_y);
     if (!hit) return;
     if (hit->game >= 0) {
-        if (hit->game == cursor) input.a = true;
-        else app.skin.select(*hit, count, cursor);
+        if (hit->game == cursor || input.pointer) input.a = true;
+        if (hit->game != cursor) app.skin.select(*hit, count, cursor);
         return;
     }
     const std::string action = hit->action;
@@ -4504,13 +5053,13 @@ void move_in_skin(App& app, const Input& input, int& cursor, int count) {
 
 // The two panels beside the library: Styles, and Colours & fonts.
 void update_skin_panel(App& app, Input input, SDL_Joystick* joystick) {
-    repeat_held(joystick, input);
+    repeat_held(app, joystick, input);
     const bool styles = app.scene == Scene::Styles;
     if (input.touch) {  // a row: to it, and then whatever its button does
         int before = app.skin.panel_cursor();
         if (!app.skin.tap_panel(input.touch_x, input.touch_y))
             input.b = true;
-        else if (app.skin.panel_cursor() == before)
+        else if (app.skin.panel_cursor() == before || input.pointer)
             (styles || app.skin.on_style_row() ? input.a : input.right) = true;
     }
     SkinInput in;
@@ -4606,8 +5155,9 @@ int main(int argc, char** argv) {
 
     bool running = true;
     while (running) {
-        Input input = poll_input(joystick);
+        Input input = poll_input(joystick, app.pointer);
         if (input.quit) break;
+        use_pointer(app, input);
 #ifdef GNX_NATIVE_STREAM
         // A zombie handle is invisible in the stream log otherwise, and a
         // controller that died right then is exactly what gets reported.
@@ -4640,7 +5190,9 @@ int main(int argc, char** argv) {
                     else if (k == "ZL") input.zl = true;
                     else if (k == "ZR") input.zr = true;
                     else if (k == "LS") input.lstick = true;
-                    else if (k == "-") input.minus = true;
+                    else if (k == "-" || k == "−") input.minus = true;
+                    // Out of the app: not with a finger that only brushed it.
+                    else if (k == "+" && input.pointer) input.plus = true;
                     input.touch = false;  // consumed by the hint bar
                     break;
                 }
@@ -4651,6 +5203,7 @@ int main(int argc, char** argv) {
         // frame (grid cursor, tab, console cursor, settings row).
         int nav_cursor = app.cursor, nav_console = app.console_cursor,
             nav_settings = app.settings_cursor,
+            nav_buttons = app.buttons_cursor,
             nav_filter = app.filter_row * 1000 + app.filter_option,
             nav_panel = app.skin.panel_cursor();
         LibraryTab nav_tab = app.tab;
@@ -4689,8 +5242,7 @@ int main(int argc, char** argv) {
                     break;
                 }
                 if (input.zl) {  // reach Region bypass before the library loads
-                    app.settings_return = Scene::SignIn;
-                    app.scene = Scene::Settings;
+                    open_settings(app, Scene::SignIn);
                     break;
                 }
                 if (app.signin_state == 1) {
@@ -4735,7 +5287,7 @@ int main(int argc, char** argv) {
                 int tabs = app.consoles.empty() ? kTabCount - 1 : kTabCount;
                 bool console_tab = app.tab == LibraryTab::Consoles;
                 const bool classic = app.skin.classic();
-                repeat_held(joystick, input);
+                repeat_held(app, joystick, input);
                 app.spin = 0;
                 if (joystick) {
                     float x = SDL_JoystickGetAxis(joystick, 2) / 32767.0f;
@@ -4767,7 +5319,7 @@ int main(int argc, char** argv) {
                     if (input.touch_y >= 116 && input.touch_y <= 190) {
                         int tx = kGridX + chip_width(app, "L") + 44;
                         for (int t = 0; t < tabs; ++t) {
-                            int w = app.gfx.text_width(kTabNames[t],
+                            int w = app.gfx.text_width(tr(kTabNames[t]),
                                                        gfx::FontSize::Body);
                             if (input.touch_x >= tx - 16 &&
                                 input.touch_x <= tx + w + 16) {
@@ -4887,10 +5439,7 @@ int main(int argc, char** argv) {
                     app.scene = Scene::LoadingLibrary;
                     start_library_load(app, true);
                 }
-                if (input.zl) {
-                    app.settings_return = Scene::Library;
-                    app.scene = Scene::Settings;
-                }
+                if (input.zl) open_settings(app, Scene::Library);
                 if (input.a && !app.visible.empty()) {
                     // Card 1f: A opens the detail screen with Play focused,
                     // so A-A still launches as fast as direct launch did.
@@ -4911,6 +5460,8 @@ int main(int argc, char** argv) {
             case Scene::SourcePicker: {
                 if (input.left) app.pick_cursor = 0;
                 if (input.right) app.pick_cursor = 1;
+                if (int step; tap_row(app, input, app.pick_cursor, step))
+                    input.a = true;
                 if (input.b && !app.pick_pending) app.scene = Scene::Detail;
                 if (input.a && !app.pick_pending) {
                     app.pick_pending = true;
@@ -4936,7 +5487,7 @@ int main(int argc, char** argv) {
             }
 
             case Scene::Settings: {
-                repeat_held(joystick, input);
+                repeat_held(app, joystick, input);
                 const std::vector<SettingRow> rows = setting_rows(app);
                 const int last = static_cast<int>(rows.size()) - 1;
                 if (input.up)
@@ -4946,8 +5497,26 @@ int main(int argc, char** argv) {
                         std::min(last, app.settings_cursor + 1);
                 // Leaving the row (or the screen, below) always disarms.
                 if (input.up || input.down) app.signout_armed = false;
-                const SettingId row =
-                    rows[std::clamp(app.settings_cursor, 0, last)].id;
+                int step;
+                const int cursor_was = app.settings_cursor;
+                const bool tapped =
+                    tap_row(app, input, app.settings_cursor, step);
+                if (app.settings_cursor != cursor_was)
+                    app.signout_armed = false;
+                const SettingRow& chosen =
+                    rows[std::clamp(app.settings_cursor, 0, last)];
+                const SettingId row = chosen.id;
+                if (tapped && chosen.opens) input.a = true;
+                else if (tapped) (step < 0 ? input.left : input.right) = true;
+                if (input.y && app.settings.split) {
+                    app.settings_handheld = !app.settings_handheld;
+                    break;
+                }
+                if (input.a && row == SettingId::Buttons) {
+                    app.buttons_cursor = 0;
+                    app.scene = Scene::Buttons;
+                    break;
+                }
                 if (input.a && row == SettingId::Style) {
                     open_styles(app, Scene::Settings);
                     break;
@@ -4991,7 +5560,7 @@ int main(int argc, char** argv) {
                 }
                 int direction = (input.right ? 1 : 0) - (input.left ? 1 : 0);
                 if (direction != 0) {
-                    Settings set = settings_for(app, app.settings_game);
+                    Settings set = shown_settings(app);
                     auto turn = [direction](int& value, int count) {
                         value = (value + direction + count) % count;
                     };
@@ -5007,7 +5576,31 @@ int main(int argc, char** argv) {
                             apply_ui_language(set);
                             break;
                         }
-                        case SettingId::Quality: turn(set.quality, 3); break;
+                        case SettingId::Quality:
+                            turn(set.quality, kQualityLevels);
+                            break;
+                        case SettingId::Pointer: set.pointer = !set.pointer; break;
+                        case SettingId::Split: set.split = !set.split; break;
+                        case SettingId::InvertLeft:
+                            turn(set.invert_left, kInvertModes);
+                            break;
+                        case SettingId::InvertRight:
+                            turn(set.invert_right, kInvertModes);
+                            break;
+                        case SettingId::Curve: turn(set.curve, kCurves); break;
+                        case SettingId::Gyro: turn(set.gyro, kGyroModes); break;
+                        case SettingId::GyroSpeed:
+                            turn(set.gyro_speed, kGyroSpeeds);
+                            break;
+                        case SettingId::GyroInvert:
+                            turn(set.gyro_invert, kInvertModes);
+                            break;
+                        case SettingId::UpscaleStyle:
+                            turn(set.upscale_style, 2);
+                            break;
+                        case SettingId::LinkNotice:
+                            set.link_notice = !set.link_notice;
+                            break;
                         case SettingId::Mapping: turn(set.mapping, 2); break;
                         case SettingId::Vibration:
                             turn(set.vibration, kVibrationLevels);
@@ -5038,16 +5631,15 @@ int main(int argc, char** argv) {
                         case SettingId::Source: turn(set.source, 3); break;
                         case SettingId::DebugHud: turn(set.debug_hud, 2); break;
                         case SettingId::Look:
+                        case SettingId::Buttons:
                         case SettingId::Accounts:
                         case SettingId::SignOut: break;  // A-rows, above
                     }
-                    if (app.settings_game.empty()) {
-                        app.settings = set;
-                        save_settings(set);
-                    } else {
-                        change_game_setting(app, app.settings_game,
-                                            game_setting_key(row), &set);
-                    }
+                    if (*setting_key(row))
+                        change_shown_setting(app, setting_key(row), set);
+                    if (row == SettingId::Split)
+                        app.settings_handheld =
+                            app.settings.split && is_handheld();
                 }
                 if (input.x && has_own_setting(app, row))
                     change_game_setting(app, app.settings_game,
@@ -5061,8 +5653,46 @@ int main(int argc, char** argv) {
                 break;
             }
 
+            case Scene::Buttons: {
+                repeat_held(app, joystick, input);
+                int& at = app.buttons_cursor;
+                constexpr int kHalf = kPadButtons / 2;
+                at = (at + input.down - input.up + kPadButtons) % kPadButtons;
+                if (input.l || input.r) at = (at + kHalf) % kPadButtons;
+                int step = 1;
+                const bool tapped = tap_row(app, input, at, step);
+                const int by = tapped ? step
+                                      : input.right + input.a - input.left;
+                Settings set = shown_settings(app);
+                ButtonMap map = button_map_from(set.buttons);
+                const ButtonMap before = map;
+                if (by != 0) {
+                    const PadShape shape = pad_shape(set);
+                    map[at] = (static_cast<int>(xbox_button(shape, at)) + by +
+                               kXboxButtons) % kXboxButtons;
+                    // Round to what it was: not a change any more.
+                    PadShape plain = shape;
+                    plain.buttons[at] = -1;
+                    if (map[at] == static_cast<int>(xbox_button(plain, at)))
+                        map[at] = -1;
+                }
+                if (input.x) map[at] = -1;
+                if (input.y) map = no_button_changes();
+                if (map != before) {
+                    set.buttons = button_map_text(map);
+                    change_shown_setting(app, "buttons", set);
+                }
+                if (input.b) app.scene = Scene::Settings;
+                break;
+            }
+
             case Scene::Accounts: {
                 int add_row = static_cast<int>(g_accounts.size());
+                int step;
+                const int cursor_was = app.accounts_cursor;
+                if (tap_row(app, input, app.accounts_cursor, step))
+                    input.a = true;
+                if (app.accounts_cursor != cursor_was) app.remove_armed = false;
                 if (input.up)
                     app.accounts_cursor = std::max(0, app.accounts_cursor - 1);
                 if (input.down)
@@ -5136,6 +5766,7 @@ int main(int argc, char** argv) {
                     if (menu_combo && !app.menu.latch) {
                         app.menu.open = !app.menu.open;
                         app.menu.swallow = true;
+                        app.menu.pointed = -1;
                         app.menu.latch = true;
                         if (app.menu.open && app.finger_in_game) {
                             app.touches.push_back(
@@ -5155,14 +5786,41 @@ int main(int argc, char** argv) {
                         app.engine->change_sharpness(
                             app.play_settings.sharpness);
                         app.engine->set_upscale(
-                            kUpscaleLines[app.play_settings.upscale]);
+                            kUpscaleLines[app.play_settings.upscale],
+                            app.play_settings.upscale_style == 1);
                         app.engine->set_debug_hud(app.settings.debug_hud != 0);
                     } else {
                         app.menu.latch = menu_combo;
                         if (app.play_settings.touch) queue_touches(app, input);
                     }
-                    app.engine->set_overlay(app.menu.open ? menu_text(app)
-                                                          : std::string());
+                    // Onto the TV or off it: the settings for the other one,
+                    // but for those the game was started with.
+                    if (app.settings.split &&
+                        app.play_handheld != is_handheld()) {
+                        app.play_handheld = !app.play_handheld;
+                        const Settings old = app.play_settings;
+                        app.play_settings =
+                            settings_for(app, app.launch_game.title_id);
+                        app.play_settings.quality = old.quality;
+                        app.play_settings.smooth = old.smooth;
+                        app.play_settings.touch = old.touch;
+                        app.engine->change_audio_gain(app.play_settings.volume);
+                        app.engine->change_sharpness(
+                            app.play_settings.sharpness);
+                        app.engine->set_upscale(
+                            kUpscaleLines[app.play_settings.upscale],
+                            app.play_settings.upscale_style == 1);
+                    }
+                    const bool pointing =
+                        app.menu.open && app.pointer.shown();
+                    app.engine->set_pointer(
+                        pointing ? app.pointer.x() / 1920.0f : -1,
+                        pointing ? app.pointer.y() / 1080.0f : -1);
+                    app.engine->set_overlay(
+                        app.menu.open ? menu_text(app)
+                        : app.settings.link_notice && app.engine->weak_link()
+                            ? std::string(tr("Weak connection"))
+                            : std::string());
                     // Debug HUD combo (#42): ZL + ZR + - toggles the overlay
                     // without leaving the stream. Latched so one hold flips
                     // it once; the setting persists like the Settings row.
@@ -5221,8 +5879,7 @@ int main(int argc, char** argv) {
 
             case Scene::Fatal:
                 if (input.zl) {  // enable Region bypass, then X to retry
-                    app.settings_return = Scene::Fatal;
-                    app.scene = Scene::Settings;
+                    open_settings(app, Scene::Fatal);
                     break;
                 }
                 if (input.x) {
@@ -5311,6 +5968,7 @@ int main(int argc, char** argv) {
         if (app.cursor != nav_cursor || app.tab != nav_tab ||
             app.console_cursor != nav_console ||
             app.settings_cursor != nav_settings ||
+            app.buttons_cursor != nav_buttons ||
             app.filter_row * 1000 + app.filter_option != nav_filter ||
             app.skin.panel_cursor() != nav_panel)
             app.ui_sound.play(1.0f);
@@ -5330,6 +5988,7 @@ int main(int argc, char** argv) {
         const float dt = std::min(0.1f, (frame_at - app.last_frame) / 1000.0f);
         app.last_frame = frame_at;
         app.gfx.begin_frame();
+        app.row_hits.clear();
         switch (app.scene) {
             case Scene::Splash: draw_splash(app); break;
             case Scene::SignIn: draw_signin(app); break;
@@ -5349,6 +6008,7 @@ int main(int argc, char** argv) {
             case Scene::Detail: draw_detail(app); break;
             case Scene::SourcePicker: draw_source_picker(app); break;
             case Scene::Settings: draw_settings(app); break;
+            case Scene::Buttons: draw_buttons(app); break;
             case Scene::Accounts: draw_accounts(app); break;
             case Scene::Stream:
 #ifdef GNX_NATIVE_STREAM
@@ -5361,6 +6021,7 @@ int main(int argc, char** argv) {
         if (app.scene == Scene::Library || app.scene == Scene::Styles ||
             app.scene == Scene::Look)
             app.skin.draw_notice(app.gfx, dt);
+        draw_pointer(app);
         app.gfx.end_frame();
     }
 
@@ -5393,6 +6054,9 @@ int main(int argc, char** argv) {
     stream::Engine::global_shutdown();
     breadcrumb("webrtc shut down");
 #endif
+    app.pointer.shutdown();
+    std::remove(data_path("pointer-starting").c_str());
+    breadcrumb("pointer stopped");
     app.covers.reset();
     app.skin.drop_textures();
     app.names.reset();

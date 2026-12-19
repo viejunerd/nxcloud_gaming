@@ -1,0 +1,47 @@
+// c++ -std=c++17 tests/cpp/achievements_test.cpp src/core/{achievements,http}.cpp -lcurl
+#include "../../src/core/achievements.hpp"
+
+#include <cstdio>
+
+using namespace gnx;
+
+static int failures = 0;
+#define CHECK(c) \
+    do { if (!(c)) { ++failures; std::printf("FAIL %d: %s\n", __LINE__, #c); } } while (0)
+
+int main() {
+    AchievementList list;
+    CHECK(parse_achievements(R"({"achievements":[
+      {"name":"Half way","progressState":"InProgress","isSecret":false,
+       "description":"Done it","lockedDescription":"Do it",
+       "progression":{"requirements":[{"current":"25","target":"50"}],
+                      "timeUnlocked":"0001-01-01T00:00:00.0000000Z"},
+       "rewards":[{"type":"Gamerscore","value":"30"}]},
+      {"name":"First","progressState":"Achieved","isSecret":true,
+       "description":"Began","progression":{"timeUnlocked":"2026-01-02T10:00:00Z"},
+       "rewards":[{"type":"Gamerscore","value":"10"},{"type":"Art","value":"x"}]},
+      {"name":"Later","progressState":"Achieved","description":"Went on",
+       "progression":{"timeUnlocked":"2026-03-04T10:00:00Z"},"rewards":null},
+      {"name":"The end","progressState":"NotStarted","isSecret":true,
+       "description":"Spoiler","rewards":[{"type":"Gamerscore","value":100}]},
+      7]})", list));
+    CHECK(list.all.size() == 4 && list.unlocked == 2);
+    CHECK(list.score == 10 && list.max_score == 140);
+    if (list.all.size() == 4) {
+        CHECK(list.all[0].name == "Later" && list.all[0].date == "2026-03-04");
+        CHECK(list.all[1].name == "First" && list.all[1].description == "Began");
+        CHECK(list.all[2].name == "Half way" && list.all[2].percent == 50 &&
+              list.all[2].description == "Do it" && list.all[2].date.empty());
+        CHECK(list.all[3].secret && list.all[3].name.empty() &&
+              list.all[3].description.empty() && list.all[3].score == 100);
+    }
+    CHECK(parse_achievements(R"({"achievements":[]})", list) && list.all.empty());
+    for (const char* bad : {"", "[]", "null", "<html>", "{}",
+                            R"({"achievements":{}})"})
+        CHECK(!parse_achievements(bad, list));
+    CHECK(parse_achievements(
+        R"({"achievements":[{"name":3,"rewards":[1],"progression":[],"isSecret":"x"}]})",
+        list));
+    std::printf(failures ? "%d failed\n" : "achievements OK\n", failures);
+    return failures != 0;
+}

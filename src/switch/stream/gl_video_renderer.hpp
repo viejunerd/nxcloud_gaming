@@ -39,7 +39,14 @@ public:
 
     // Lines to upscale the video to (1080, 1440, 2160; 0 = no upscaling), as
     // far as the screen goes. It can change while streaming. Render thread.
-    void set_upscale(int lines) { upscale_ = lines; }
+    // `textures`: with the fine detail that upscaling evens out given back.
+    void set_upscale(int lines, bool textures) {
+        upscale_ = lines;
+        textures_ = textures;
+    }
+
+    // See Engine::set_pointer.
+    void set_pointer(float x, float y) { pointer_x_ = x, pointer_y_ = y; }
 
     void set_hud_enabled(bool e) { hud_enabled_ = e; }
 
@@ -73,6 +80,7 @@ private:
     void drop_target();
     void set_colors(const Switch2Frame* frame, int yuvmat, int offset);
     void draw_quad(uint32_t buffer);
+    void draw_pointer();
     void update_hud(const Switch2Frame* frame);
     void rasterize_hud();
     void blit_text(const char* s, int x, int y);
@@ -93,6 +101,10 @@ private:
     uint32_t next_size_check_ = 0;
     bool full_hd_only_ = false;  // a bigger surface could not be had
     int upscale_ = 0;
+    bool textures_ = false;
+    float pointer_x_ = -1, pointer_y_ = -1;
+    int video_lines_ = 0;
+    int sized_for_video_ = 0;
     int sized_for_mode_ = -1;
     int sized_for_upscale_ = -1;
 
@@ -116,6 +128,7 @@ private:
     int loc_sharp_ = -1;
     int loc_easu_yuvmat_ = -1;
     int loc_easu_offset_ = -1;
+    int loc_easu_detail_ = -1;
     int loc_rcas_sharp_ = -1;
 
     int tex_w_ = 0;

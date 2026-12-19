@@ -1,0 +1,36 @@
+// A game's achievements, as the player's Xbox profile has them.
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "auth.hpp"
+#include "http.hpp"
+
+namespace gnx {
+
+struct Achievement {
+    std::string name, description;  // empty in one that is secret still
+    std::string date;               // unlocked on, "YYYY-MM-DD"; may be empty
+    int score = 0;
+    int percent = 0;  // of the way there, for those that count something
+    bool unlocked = false;
+    bool secret = false;
+};
+
+struct AchievementList {
+    std::vector<Achievement> all;  // the unlocked ones first, newest first
+    int unlocked = 0;
+    int score = 0, max_score = 0;
+};
+
+// What the service answered. False if it isn't that.
+bool parse_achievements(const std::string& body, AchievementList& list);
+
+// `title_id`: Xbox's number for the game (StorePage::xbox_title_id). `locale`
+// is the language to have them in, "es-ES". False if they could not be had.
+bool fetch_achievements(Http& http, const XboxLiveToken& token,
+                        const std::string& title_id, const std::string& locale,
+                        AchievementList& list);
+
+}  // namespace gnx

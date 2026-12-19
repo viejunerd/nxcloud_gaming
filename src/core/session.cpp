@@ -21,12 +21,16 @@ const char* os_name(QualityTier tier) {
         case QualityTier::P720: return "android";
         case QualityTier::P1080: return "windows";
         case QualityTier::P1080HQ: return "tizen";
+        case QualityTier::P1440: return "windows";
     }
     return "windows";
 }
 
 // x-ms-device-info fingerprint matching the requested tier.
 std::string device_info_header(QualityTier tier) {
+    const int lines = tier == QualityTier::P720    ? 720
+                      : tier == QualityTier::P1440 ? 1440
+                                                   : 1080;
     json info = {
         {"appInfo",
          {{"env",
@@ -44,8 +48,7 @@ std::string device_info_header(QualityTier tier) {
            // (green-vita: 1280x720). A fabricated 4096x2160 risks landing in
            // an unknown-device profile server-side.
            {{"dimensions",
-             {{"widthInPixels", tier == QualityTier::P720 ? 1280 : 1920},
-              {"heightInPixels", tier == QualityTier::P720 ? 720 : 1080}}},
+             {{"widthInPixels", lines * 16 / 9}, {"heightInPixels", lines}}},
             {"pixelDensity", {{"dpiX", 1}, {"dpiY", 1}}}}},
           {"browser",
            {{"browserName", "chrome"}, {"browserVersion", "140.0.3485.54"}}}}},
@@ -202,6 +205,9 @@ SessionState GssvSession::refresh_state() {
     json response = parse_or_throw(http_.get(url("/state"), headers()),
                                    "session state");
     std::string state = response.value("state", "");
+    auto wait = response.find("estimatedTotalWaitTimeInSeconds");
+    if (wait != response.end() && wait->is_number())
+        wait_seconds_ = wait->get<int>();
     if (state == "Provisioning") state_ = SessionState::Provisioning;
     else if (state == "WaitingForResources")
         state_ = SessionState::WaitingForResources;
@@ -212,6 +218,21 @@ SessionState GssvSession::refresh_state() {
         error_details_ = response.value("errorDetails", json::object()).dump();
     }
     return state_;
+}
+
+void GssvSession::fetch_wait_time(const std::string& title_id) {
+    try {
+        const HttpResponse response = http_.get(
+            credentials_.host + "/v1/waittime/" + title_id, headers());
+        if (!response.ok()) return;
+        const json parsed = json::parse(response.body, nullptr, false);
+        if (!parsed.is_object()) return;
+        auto wait = parsed.find("estimatedTotalWaitTimeInSeconds");
+        if (wait != parsed.end() && wait->is_number())
+            wait_seconds_ = wait->get<int>();
+    } catch (const std::exception&) {
+        // Only for information: the wait goes on without it.
+    }
 }
 
 void GssvSession::connect(const std::string& passport_token) {
@@ -407,15 +428,19 @@ std::string sdp_force_stereo(const std::string& sdp) {
     return result;
 }
 
-std::string sdp_scale_video_caps_1080(const std::string& sdp) {
+std::string sdp_scale_video_caps(const std::string& sdp, QualityTier tier) {
     // The base offer declares 720p decode capability (max-fs=3600 MBs,
-    // max-mbps=108000). For 1080p tiers scale to 1920x1080@60: 8160 MBs,
-    // 489600 MB/s. Same-length in-place replacements keep the SDP intact.
+    // max-mbps=108000). 1920x1080@60 takes 8160 MBs and 489600 MB/s, and
+    // 2560x1440@60 takes 14400 and 864000.
+    if (tier == QualityTier::P720) return sdp;
+    const bool qhd = tier == QualityTier::P1440;
     std::string out = sdp;
     size_t at = out.find("max-fs=3600");
-    if (at != std::string::npos) out.replace(at + 7, 4, "8160");
+    if (at != std::string::npos)
+        out.replace(at + 7, 4, qhd ? "14400" : "8160");
     at = out.find("max-mbps=108000");
-    if (at != std::string::npos) out.replace(at + 9, 6, "489600");
+    if (at != std::string::npos)
+        out.replace(at + 9, 6, qhd ? "864000" : "489600");
     return out;
 }
 

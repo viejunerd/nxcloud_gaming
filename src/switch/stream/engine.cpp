@@ -71,6 +71,7 @@ TierProfile tier_profile(QualityTier tier) {
         case QualityTier::P720: return {1280, 720, 10000, 60};
         case QualityTier::P1080: return {1920, 1080, 20000, 60};
         case QualityTier::P1080HQ: return {1920, 1080, 30000, 60};
+        case QualityTier::P1440: return {2560, 1440, 40000, 60};
     }
     return {1920, 1080, 20000, 60};
 }
@@ -178,6 +179,7 @@ void Engine::start_common(const std::string& title_id, QualityTier tier,
     });
     const char* tier_name = tier == QualityTier::P720      ? "720p/android"
                             : tier == QualityTier::P1080   ? "1080p/windows"
+                            : tier == QualityTier::P1440   ? "1440p/windows"
                                                            : "1080pHQ/tizen";
     log("NXCloud Gaming v" GNX_VERSION " | stream start: " + title_id + " | tier " +
         tier_name +
@@ -189,6 +191,9 @@ void Engine::start_common(const std::string& title_id, QualityTier tier,
     server_ended_ = false;
     reconnect_requested_ = false;
     resuming_ = false;
+    queue_end_ = 0;
+    weak_link_ = false;
+    qhd_failed_ = false;
     last_media_ticks_ = 0;
     worker_tick_ = 0;
     input_sent_ = 0;
@@ -301,6 +306,12 @@ void Engine::stop() {
 std::string Engine::status() const {
     std::lock_guard<std::mutex> lock(status_mutex_);
     return status_;
+}
+
+int Engine::wait_seconds() const {
+    const Uint64 end = queue_end_, now = SDL_GetTicks64();
+    if (end == 0) return -1;
+    return end > now ? static_cast<int>((end - now + 999) / 1000) : 0;
 }
 
 std::string Engine::error() const {
@@ -548,6 +559,8 @@ void Engine::handle_channel_message(uint16_t sid, const char* data,
                 "control", xcloud::user_requested_resolution(
                                tier_ == QualityTier::P720     ? "720"
                                : tier_ == QualityTier::P1080  ? "1080"
+                               : tier_ == QualityTier::P1440 && !qhd_failed_
+                                   ? "1440"
                                                               : "1080HQ"));
             TierProfile profile = tier_profile(tier_);
             for (const std::string& message : xcloud::startup_messages(
@@ -746,6 +759,8 @@ void Engine::worker() {
             bool connected = false;
             bool retry_transport = false;
             SessionState logged_state = SessionState::New;
+            Uint64 next_wait_check = 0;
+            int told_wait = -1;
             std::string session_error;
             // A busy region can hold an allocation in WaitingForResources far
             // longer than the old fixed 300-poll (~3.5 min) cap, which cut
@@ -762,6 +777,24 @@ void Engine::worker() {
                     log(std::string("session state: ") +
                         session_state_name(state) + " (poll " +
                         std::to_string(poll) + ")");
+                }
+                if (state == SessionState::WaitingForResources && !home &&
+                    !resuming_) {
+                    // How long the queue is, for the player to decide.
+                    const Uint64 wnow = SDL_GetTicks64();
+                    if (wnow >= next_wait_check) {
+                        next_wait_check = wnow + 30000;
+                        session.fetch_wait_time(title_id_);
+                    }
+                    if (session.wait_seconds() != told_wait) {
+                        told_wait = session.wait_seconds();
+                        queue_end_ = told_wait > 0 ? wnow + told_wait * 1000ull
+                                                   : 0;
+                        log("estimated wait: " + std::to_string(told_wait) +
+                            " s");
+                    }
+                } else {
+                    queue_end_ = 0;
                 }
                 if (state == SessionState::ReadyToConnect && !connected) {
                     set_status("Authenticating...");
@@ -860,6 +893,7 @@ void Engine::worker() {
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(700));
             }
+            queue_end_ = 0;
             session.stop();
             if (quit_) return;
             if (retry_transport) {
@@ -1067,9 +1101,9 @@ bool Engine::run_peer(GssvSession& session) {
         if (at != std::string::npos) munged.replace(at + 17, 6, "42e020");
         log("home offer sdp:\n" + munged);
     } else if (tier_ != QualityTier::P720) {
-        // 720p tier ships the template verbatim (proven accepted); 1080p
-        // tiers scale the declared decode capability to 1080p60.
-        munged = sdp_scale_video_caps_1080(munged);
+        // 720p tier ships the template verbatim (proven accepted); the others
+        // scale the declared decode capability to theirs.
+        munged = sdp_scale_video_caps(munged, tier_);
     }
     // Pass the answer to libpeer VERBATIM. Never rewrite it: the server has
     // already chosen the codec, and any reserialization risks corrupting the
@@ -1267,6 +1301,9 @@ bool Engine::run_peer(GssvSession& session) {
     uint32_t prev_audio_lost = audio_at_start.lost;
     uint32_t prev_audio_drop = audio_at_start.dropped_ms;
     uint32_t prev_audio_under = audio_at_start.underruns;
+    LinkWatch link_watch;
+    float link_loss = 0.0f;
+    uint32_t prev_video_drop = jitter_.stats().dropped;
     Uint64 revive_due = 0;          // burst seen: revive scheduled for then
     Uint64 revive_fired_at = 0;     // revive sent, watching for server traffic
     Uint64 last_revive = 0;         // cooldown between revive attempts
@@ -1491,6 +1528,7 @@ bool Engine::run_peer(GssvSession& session) {
                 prev_hud_bytes = vb;
                 prev_hud_time = now;
                 float loss_pct = static_cast<float>(fraction) * 100.0f / 255.0f;
+                link_loss = loss_pct;
 #ifdef __SWITCH2__
                 gl_video_.set_net_stats(mbps, loss_pct, audio_.stats().queue_ms);
 #else
@@ -1618,6 +1656,18 @@ bool Engine::run_peer(GssvSession& session) {
                 prev_audio_under = a.underruns;
                 bool burst = lost_delta >= 3 || drop_delta >= 150 ||
                              under_delta >= 3;
+                // Frames that had to be thrown away, and sound or packets
+                // lost: what the player sees and hears of a poor connection.
+                const uint32_t gone = jitter_.stats().dropped;
+                const bool bad = burst || link_loss >= 3.0f ||
+                                 (gone > prev_video_drop &&
+                                  gone - prev_video_drop >= 2);
+                prev_video_drop = gone;
+                const bool weak = link_watch.second(bad);
+                if (weak != weak_link_) {
+                    log(weak ? "link| weak" : "link| fine again");
+                    weak_link_ = weak;
+                }
                 // A revive re-announces the pad, i.e. a virtual hotplug, and
                 // some games react to one. A rough session can disrupt media
                 // every few seconds, so bound the churn: minutes apart and a
@@ -1769,6 +1819,13 @@ void Engine::decode_loop() {
         // Recover from packet loss / corrupt frames with a fresh keyframe
         // (throttled) instead of staying blocky until the next periodic IDR.
         if (video_.take_error()) request_keyframe();
+        if (video_.take_too_big() && !qhd_failed_) {
+            log("no decoder for this much video: asking for 1080p");
+            qhd_failed_ = true;
+            send_on_channel("control",
+                            xcloud::user_requested_resolution("1080HQ"));
+            request_keyframe();
+        }
         // Garbage in, nothing out (#45): ffmpeg swallows corrupt AUs with
         // warnings only -- send_packet succeeds and no corrupt frame is ever
         // emitted, so take_error() never latches while the picture is dead.

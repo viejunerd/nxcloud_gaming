@@ -43,6 +43,14 @@ public:
         return e;
     }
 
+    // True (and reset) if the video is over 1080p and there is no decoder for
+    // it: the server has to send less.
+    bool take_too_big() {
+        bool big = too_big_;
+        too_big_ = false;
+        return big;
+    }
+
     SDL_Texture* texture() { return texture_; }
 #ifdef __SWITCH2__
     std::shared_ptr<const Switch2Frame> current_frame() const {
@@ -90,6 +98,7 @@ private:
     SDL_Texture* texture_ = nullptr;
     int width_ = 0, height_ = 0;
     bool error_ = false;
+    bool too_big_ = false;
     const char* last_pixfmt_ = "?";
 };
 

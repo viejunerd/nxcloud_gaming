@@ -96,6 +96,7 @@ public:
     // A tap on either panel: the row it chose is under the cursor. False when
     // it was outside.
     bool tap_panel(int x, int y);
+    bool panel_row(int x, int y, SDL_Rect* row) const;  // the one there
     int panel_cursor() const { return panel_cursor_ ? *panel_cursor_ : 0; }
 
     void drop_textures();  // before the renderer is destroyed

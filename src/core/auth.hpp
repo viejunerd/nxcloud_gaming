@@ -43,6 +43,12 @@ struct XboxProfile {
     std::string avatar_url;
 };
 
+// What Xbox's own services (the profile, the achievements) want with a request.
+struct XboxLiveToken {
+    std::string authorization;  // the header's value; empty = there is none
+    std::string xuid;           // the player's number
+};
+
 // Microsoft device-code OAuth + Xbox Live token chain + xCloud (GSSV) login.
 // Mirrors the flow used by xbox.com/play and open clients (Greenlight, green-vita).
 class XboxAuth {
@@ -70,6 +76,8 @@ public:
     StreamingCredentials fetch_streaming_credentials();
 
     XboxProfile fetch_profile();
+    // The one fetch_profile() got; good for some hours.
+    const XboxLiveToken& xbox_live_token() const { return xbox_live_; }
 
     // Short-lived MSA token used by the session /connect handshake.
     std::string fetch_passport_token();
@@ -77,9 +85,11 @@ public:
 private:
     std::string refresh_user_token();  // returns MSA access token
     std::string xsts_user_authenticate(const std::string& access_token);
-    // returns {token, uhs}
-    std::pair<std::string, std::string> xsts_authorize(
-        const std::string& user_token, const std::string& relying_party);
+    struct XstsToken {
+        std::string token, uhs, xuid;  // xuid: only for http://xboxlive.com
+    };
+    XstsToken xsts_authorize(const std::string& user_token,
+                             const std::string& relying_party);
     EndpointCredentials streaming_login(const std::string& gssv_token,
                                         const std::string& offering);
 
@@ -89,6 +99,7 @@ private:
     Http http_;
     std::string store_path_;
     std::string refresh_token_;
+    XboxLiveToken xbox_live_;
 };
 
 }  // namespace gnx

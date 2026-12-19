@@ -297,6 +297,12 @@ bool fetch_store_page(Http& http, const std::string& product_id,
         return false;
     const json& properties = localized.front();
 
+    const json ids = products.front().value("AlternateIds", json::array());
+    if (ids.is_array())
+        for (const json& id : ids)
+            if (id.is_object() && text_at(id, "IdType") == "XboxTitleId")
+                page.xbox_title_id = text_at(id, "Value");
+
     page.description = tidy(text_at(properties, "ProductDescription"));
     if (page.description.empty())
         page.description = tidy(text_at(properties, "ShortDescription"));

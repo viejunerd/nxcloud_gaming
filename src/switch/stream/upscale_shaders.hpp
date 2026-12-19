@@ -28,6 +28,9 @@ namespace gnx::stream {
 // EASU, the upscaling: edges are followed on the luma plane, which has the
 // detail; chroma comes at half the size and is only interpolated. The result
 // is RGB. vUv goes from the top left corner of the video.
+// uDetail is not AMD's: it gives back the small differences that enlarging
+// evens out, the grain of wood or stone, and leaves the large ones, which are
+// edges, alone. 0 is AMD's own.
 inline const char* const kEasuFragmentSrc = R"(#version 300 es
 precision highp float;
 precision highp int;
@@ -39,6 +42,7 @@ uniform sampler2D plane0;
 uniform sampler2D plane1;
 uniform mat3 uYuvMat;
 uniform vec3 uOffset;
+uniform float uDetail;
 
 float rcpFast(float a) { return uintBitsToFloat(0x7ef07ebbu - floatBitsToUint(a)); }
 float rsqFast(float a) { return uintBitsToFloat(0x5f347d74u - (floatBitsToUint(a) >> 1u)); }
@@ -129,8 +133,15 @@ void main() {
     tap(sum, weight, vec2( 0.0,  2.0) - pp, dir, len2, lob, clp, n);
 
     // Without ringing: never beyond the four texels around.
-    float y = clamp(sum / weight, min(min(f, g), min(j, k)),
-                    max(max(f, g), max(j, k)));
+    float lo = min(min(f, g), min(j, k)), hi = max(max(f, g), max(j, k));
+    float y = clamp(sum / weight, lo, hi);
+    if (uDetail > 0.0) {
+        float around = (b + c + e + f + g + h + i + j + k + l + n + o) / 12.0;
+        float grain = y - around;
+        float most = 0.5 * (hi - lo) + 0.004;
+        y += clamp(grain * uDetail, -most, most) *
+             (1.0 - smoothstep(0.08, 0.25, hi - lo));
+    }
 
     vec2 px = 1.0 / vec2(size);
     vec2 uv = texture(plane1, clamp(vUv, px, 1.0 - px)).rg;

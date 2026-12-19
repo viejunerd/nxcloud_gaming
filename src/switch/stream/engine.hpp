@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "../../core/auth.hpp"
+#include "../../core/link_watch.hpp"
 #include "../../core/session.hpp"
 #include "../../core/xcloud_protocol.hpp"
 #include "audio_player.hpp"
@@ -101,11 +102,24 @@ public:
 
     // Lines to upscale the video to (0 = no), on Switch 2. Before start() or
     // while a stream is on; render thread.
-    void set_upscale(int lines) {
+    // `textures`: kinder to fine textures than to the edges of things.
+    void set_upscale(int lines, bool textures) {
 #ifdef __SWITCH2__
-        gl_video_.set_upscale(lines);
+        gl_video_.set_upscale(lines, textures);
 #else
         (void)lines;
+        (void)textures;
+#endif
+    }
+
+    // Where to draw a pointer over the video, from 0 to 1 (Switch 2); off
+    // the screen, none. Render thread.
+    void set_pointer(float x, float y) {
+#ifdef __SWITCH2__
+        gl_video_.set_pointer(x, y);
+#else
+        (void)x;
+        (void)y;
 #endif
     }
 
@@ -131,6 +145,11 @@ public:
     EngineState state() const { return state_; }
     std::string status() const;
     std::string error() const;
+    // While it waits in Xbox's queue: the seconds left that Xbox estimates, 0
+    // when they have gone by. -1: there is no queue, or no estimate.
+    int wait_seconds() const;
+    // The connection is losing enough for the player to notice.
+    bool weak_link() const { return weak_link_ && !resuming_; }
 
     // Render-thread pump: decodes queued video. On Switch it presents each
     // frame through the deko3d renderer (returns nullptr); on PC it returns the
@@ -275,6 +294,10 @@ private:
     // aborts the very session request the reconnect depends on. Cleared when
     // the replacement session decodes its first frame.
     std::atomic<bool> resuming_{false};
+    std::atomic<Uint64> queue_end_{0};  // tick; 0 = not in a queue
+    std::atomic<bool> weak_link_{false};
+    // The console could not decode the 1440p it was sent: ask for less.
+    std::atomic<bool> qhd_failed_{false};
     // Bumped by rearm_for_resume() under video_mutex_. An AU popped from the
     // queue carries the generation it was popped under; a decode that
     // finishes with a stale generation belongs to the dead stream and must

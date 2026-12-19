@@ -12,7 +12,9 @@ namespace gnx {
 // Stream quality tier, selected via the device fingerprint the GSSV backend
 // uses to pick resolution/bitrate caps (finding from better-xcloud):
 //   android -> 720p, windows -> 1080p, tizen (Samsung TV) -> 1080p high-bitrate.
-enum class QualityTier { P720, P1080, P1080HQ };
+// 1440p is windows too, which is what xbox.com gets it as; the server gives it
+// with Game Pass Ultimate and in some games, and 1080p otherwise.
+enum class QualityTier { P720, P1080, P1080HQ, P1440 };
 
 enum class SessionState {
     New,
@@ -41,6 +43,10 @@ public:
     SessionState refresh_state();
     SessionState state() const { return state_; }
     const std::string& error_details() const { return error_details_; }
+    // Seconds the server says there are to wait, in all; -1 = it has not said.
+    int wait_seconds() const { return wait_seconds_; }
+    // Asks for that, while the state is WaitingForResources. Best effort.
+    void fetch_wait_time(const std::string& title_id);
 
     // Must be called once when state reaches ReadyToConnect.
     void connect(const std::string& passport_token);
@@ -76,11 +82,13 @@ private:
     std::string session_path_;
     SessionState state_ = SessionState::New;
     std::string error_details_;
+    int wait_seconds_ = -1;
 };
 
 // Force stereo Opus in the offer SDP (useinbandfec=1 -> ...;stereo=1).
 std::string sdp_force_stereo(const std::string& sdp);
-// Scale the offered H264 decode caps (max-fs/max-mbps) from 720p to 1080p60.
-std::string sdp_scale_video_caps_1080(const std::string& sdp);
+// Scale the offered H264 decode caps (max-fs/max-mbps) from 720p to the tier's
+// resolution at 60 fps.
+std::string sdp_scale_video_caps(const std::string& sdp, QualityTier tier);
 
 }  // namespace gnx

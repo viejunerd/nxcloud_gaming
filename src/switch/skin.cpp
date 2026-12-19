@@ -1139,6 +1139,15 @@ bool Skin::tap_panel(int px, int py) {
     return true;
 }
 
+bool Skin::panel_row(int px, int py, SDL_Rect* rect) const {
+    const int x = static_cast<int>(px / 1.5f), y = static_cast<int>(py / 1.5f);
+    const int row = y >= kRowsY ? (y - kRowsY) / kRowPitch : -1;
+    if (x < kPanelX || x > kPanelX + kPanelWidth || row < 0 || row >= kRowsShown || panel_first_ + row >= panel_rows_)
+        return false;
+    *rect = {(kPanelX + 14) * 3 / 2, (kRowsY + row * kRowPitch) * 3 / 2, (kPanelWidth - 28) * 3 / 2, (kRowPitch - 4) * 3 / 2};
+    return true;
+}
+
 void Skin::open_styles() {
     styles_was_ = styles_cursor_ = current_;
     styles_first_ = std::max(0, current_ - 3);

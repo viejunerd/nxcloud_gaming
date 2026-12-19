@@ -180,8 +180,8 @@ void GlesVideoRenderer::logf(const char* fmt, ...) {
 }
 
 // The size of the image given to the console: 1080p, the handheld screen's own
-// and the least a TV gets, or more if the video is to be upscaled to more and
-// the TV takes it.
+// and the least a TV gets, or more if the video has more lines or is to be
+// upscaled to more, and the TV takes it.
 void GlesVideoRenderer::pick_output_size() {
     int height = 1080;
     s32 screen_w = 0, screen_h = 0;
@@ -191,7 +191,9 @@ void GlesVideoRenderer::pick_output_size() {
     else
         screen_height_ = 1080;
     if (!full_hd_only_)
-        height = std::clamp(std::min(upscale_, screen_height_), 1080, 2160);
+        height = std::clamp(
+            std::min(std::max(upscale_, video_lines_), screen_height_), 1080,
+            2160);
     want_height_ = static_cast<uint32_t>(height);
     want_width_ = want_height_ * 16 / 9;
 }
@@ -204,9 +206,11 @@ bool GlesVideoRenderer::update_output_size() {
     const uint32_t ticks = SDL_GetTicks();
     const int mode = appletGetOperationMode();
     if (mode != sized_for_mode_ || upscale_ != sized_for_upscale_ ||
+        video_lines_ != sized_for_video_ ||
         SDL_TICKS_PASSED(ticks, next_size_check_)) {
         sized_for_mode_ = mode;
         sized_for_upscale_ = upscale_;
+        sized_for_video_ = video_lines_;
         next_size_check_ = ticks + 1000;
         pick_output_size();
     }
@@ -256,6 +260,7 @@ bool GlesVideoRenderer::init(SDL_Window* window) {
     window_ = window;
 
     full_hd_only_ = false;
+    video_lines_ = 0;
     next_size_check_ = SDL_GetTicks();
     wait_frames_ = 0;
     pick_output_size();
@@ -303,6 +308,7 @@ bool GlesVideoRenderer::init(SDL_Window* window) {
         glUniform1i(glGetUniformLocation(easu_prog_, "plane1"), 1);
         loc_easu_yuvmat_ = glGetUniformLocation(easu_prog_, "uYuvMat");
         loc_easu_offset_ = glGetUniformLocation(easu_prog_, "uOffset");
+        loc_easu_detail_ = glGetUniformLocation(easu_prog_, "uDetail");
         glUseProgram(rcas_prog_);
         glUniform1i(glGetUniformLocation(rcas_prog_, "image"), 0);
         loc_rcas_sharp_ = glGetUniformLocation(rcas_prog_, "uSharp");
@@ -473,6 +479,37 @@ void GlesVideoRenderer::draw_quad(uint32_t buffer) {
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
+// An arrow with its point where the pointer is: white with a dark edge, as
+// bars, for which cleared rectangles will do.
+void GlesVideoRenderer::draw_pointer() {
+    if (pointer_x_ < 0 || pointer_y_ < 0 || pointer_x_ > 1 || pointer_y_ > 1)
+        return;
+    const int unit = std::max(1, fb_height_ / 360);
+    const int x = static_cast<int>(pointer_x_ * fb_width_);
+    const int y = static_cast<int>(pointer_y_ * fb_height_);
+    auto bar = [&](int left, int top, int width, int height) {
+        glScissor(x + left * unit, fb_height_ - y - (top + height) * unit,
+                  width * unit, height * unit);
+        glClear(GL_COLOR_BUFFER_BIT);
+    };
+    auto arrow = [&](int edge) {
+        for (int row = 0; row < 16; ++row) {
+            const int width = row < 12 ? row + 1 : 0;
+            if (width > 0)
+                bar(-edge, row - edge, width + 2 * edge, 1 + 2 * edge);
+            if (row >= 10)  // its tail
+                bar(4 + (row - 10) / 2 - edge, row - edge, 3 + 2 * edge,
+                    1 + 2 * edge);
+        }
+    };
+    glEnable(GL_SCISSOR_TEST);
+    glClearColor(0.05f, 0.05f, 0.05f, 1.0f);
+    arrow(1);
+    glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
+    arrow(0);
+    glDisable(GL_SCISSOR_TEST);
+}
+
 void GlesVideoRenderer::blit_text(const char* s, int x, int y) {
     if (!hud_font_ || !s || !*s) return;
     SDL_Color white{255, 255, 255, 255};
@@ -574,6 +611,8 @@ void GlesVideoRenderer::update_hud(const Switch2Frame* frame) {
 
 bool GlesVideoRenderer::render(const Switch2Frame* frame) {
     if (!initialized_ || !frame) return false;
+    // 1088 lines are 1080 with their padding.
+    video_lines_ = frame->height > 1088 ? frame->height : 0;
     const bool sized = update_output_size();
     if (!sized) {
         // Black for a frame or two, while the surface takes its new size.
@@ -626,6 +665,7 @@ bool GlesVideoRenderer::render(const Switch2Frame* frame) {
         glBindTexture(GL_TEXTURE_2D, y_tex_);
         glUseProgram(easu_prog_);
         set_colors(frame, loc_easu_yuvmat_, loc_easu_offset_);
+        glUniform1f(loc_easu_detail_, textures_ ? 0.3f : 0.0f);
         draw_quad(vbo_);
         if (sharpen) {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -658,7 +698,9 @@ bool GlesVideoRenderer::render(const Switch2Frame* frame) {
                             GL_ONE_MINUS_SRC_ALPHA);
         glUseProgram(hud_prog_);
         draw_quad(hud_vbo_);
+        glDisable(GL_BLEND);
     }
+    draw_pointer();
 
     present();
     return true;

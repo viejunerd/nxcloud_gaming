@@ -50,12 +50,14 @@ XboxAuth::XboxAuth(std::string token_store_path)
 
 void XboxAuth::logout() {
     refresh_token_.clear();
+    xbox_live_ = {};
     std::remove(store_path_.c_str());
 }
 
 void XboxAuth::set_token_store(std::string path) {
     store_path_ = std::move(path);
     refresh_token_.clear();
+    xbox_live_ = {};
     load_refresh_token();
 }
 
@@ -164,7 +166,7 @@ std::string XboxAuth::xsts_user_authenticate(const std::string& access_token) {
     return response.at("Token");
 }
 
-std::pair<std::string, std::string> XboxAuth::xsts_authorize(
+XboxAuth::XstsToken XboxAuth::xsts_authorize(
     const std::string& user_token, const std::string& relying_party) {
     json body = {
         {"Properties",
@@ -177,12 +179,16 @@ std::pair<std::string, std::string> XboxAuth::xsts_authorize(
                    body.dump(), kXblHeaders),
         "XSTS authorize");
 
-    std::string uhs;
+    XstsToken out;
+    out.token = response.at("Token");
     if (response.contains("DisplayClaims")) {
-        const json& xui = response["DisplayClaims"].value("xui", json::array());
-        if (!xui.empty()) uhs = xui.front().value("uhs", "");
+        const json xui = response["DisplayClaims"].value("xui", json::array());
+        if (!xui.empty()) {
+            out.uhs = xui.front().value("uhs", "");
+            out.xuid = xui.front().value("xid", "");
+        }
     }
-    return {response.at("Token"), uhs};
+    return out;
 }
 
 EndpointCredentials XboxAuth::streaming_login(const std::string& gssv_token,
@@ -214,9 +220,8 @@ EndpointCredentials XboxAuth::streaming_login(const std::string& gssv_token,
 StreamingCredentials XboxAuth::fetch_streaming_credentials() {
     std::string access_token = refresh_user_token();
     std::string user_token = xsts_user_authenticate(access_token);
-    auto [gssv_token, uhs] =
-        xsts_authorize(user_token, "http://gssv.xboxlive.com/");
-    (void)uhs;
+    const std::string gssv_token =
+        xsts_authorize(user_token, "http://gssv.xboxlive.com/").token;
 
     StreamingCredentials credentials;
     try {
@@ -255,13 +260,14 @@ std::string XboxAuth::fetch_passport_token() {
 XboxProfile XboxAuth::fetch_profile() {
     std::string access_token = refresh_user_token();
     std::string user_token = xsts_user_authenticate(access_token);
-    auto [xbl_token, uhs] = xsts_authorize(user_token, "http://xboxlive.com");
+    const XstsToken xbl = xsts_authorize(user_token, "http://xboxlive.com");
+    xbox_live_ = {"XBL3.0 x=" + xbl.uhs + ";" + xbl.token, xbl.xuid};
 
     json response = expect_ok(
         http_.get("https://profile.xboxlive.com/users/me/profile/settings"
                   "?settings=GameDisplayPicRaw,Gamertag,Gamerscore",
                   {"x-xbl-contract-version: 3",
-                   "Authorization: XBL3.0 x=" + uhs + ";" + xbl_token}),
+                   "Authorization: " + xbox_live_.authorization}),
         "profile");
 
     XboxProfile profile;

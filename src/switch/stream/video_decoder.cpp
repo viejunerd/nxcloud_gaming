@@ -1,5 +1,6 @@
 #include "video_decoder.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <utility>
@@ -109,9 +110,10 @@ void skip_scaling_list(BitReader& br, int size) {
     }
 }
 
-// Parse matrix_coefficients and video_full_range_flag from an H.264 SPS NAL.
-void parse_sps_color(const uint8_t* nal, size_t len, int& colorspace,
-                     bool& full_range) {
+// Parse matrix_coefficients and video_full_range_flag from an H.264 SPS NAL,
+// and the coded size, which is in blocks of 16.
+void parse_sps(const uint8_t* nal, size_t len, int& colorspace,
+               bool& full_range, uint32_t& width, uint32_t& height) {
     if (len < 4) return;
     std::vector<uint8_t> rbsp = nal_to_rbsp(nal + 1, len - 1);
     BitReader br(rbsp.data(), rbsp.size());
@@ -156,9 +158,14 @@ void parse_sps_color(const uint8_t* nal, size_t len, int& colorspace,
     }
 
     if (!br.read_ue(dummy) || !br.skip_bits(1)) return;  // max_num_ref_frames, gaps
-    if (!br.read_ue(dummy) || !br.read_ue(dummy)) return;  // width/height in mbs
+    uint32_t mbs_wide = 0, mbs_high = 0;
+    if (!br.read_ue(mbs_wide) || !br.read_ue(mbs_high)) return;
     uint32_t frame_mbs_only = 0;
     if (!br.read_bit(frame_mbs_only)) return;
+    if (mbs_wide < 512 && mbs_high < 512) {
+        width = (mbs_wide + 1) * 16;
+        height = (mbs_high + 1) * 16 * (2 - frame_mbs_only);
+    }
     if (!frame_mbs_only && !br.skip_bits(1)) return;
     if (!br.skip_bits(1)) return;  // direct_8x8_inference_flag
 
@@ -200,7 +207,7 @@ void parse_sps_color(const uint8_t* nal, size_t len, int& colorspace,
 // emitting them with normalized 4-byte start codes (SPS before PPS).
 bool extract_sps_pps(const uint8_t* data, size_t size,
                      std::vector<uint8_t>& out_config, int& colorspace,
-                     bool& full_range) {
+                     bool& full_range, uint32_t& width, uint32_t& height) {
     std::vector<std::pair<const uint8_t*, size_t>> sps;
     std::vector<std::pair<const uint8_t*, size_t>> pps;
 
@@ -236,7 +243,8 @@ bool extract_sps_pps(const uint8_t* data, size_t size,
             uint8_t nal_type = data[i] & 0x1fu;
             if (nal_type == 7) {
                 sps.emplace_back(data + i, nal_end - i);
-                parse_sps_color(data + i, nal_end - i, colorspace, full_range);
+                parse_sps(data + i, nal_end - i, colorspace, full_range,
+                          width, height);
             } else if (nal_type == 8) {
                 pps.emplace_back(data + i, nal_end - i);
             }
@@ -283,6 +291,7 @@ bool VideoDecoder::init(SDL_Renderer* renderer) {
     codec_config_.clear();
     held_frame_.reset();
     error_ = false;
+    too_big_ = false;
     last_pixfmt_ = "?";
     return true;
 }
@@ -305,15 +314,18 @@ bool VideoDecoder::ensure_decoder(const uint8_t* data, size_t size) {
     std::vector<uint8_t> new_config;
     int cs = colorspace_;
     bool full = color_full_;
-    if (extract_sps_pps(data, size, new_config, cs, full)) {
+    uint32_t width = 0, height = 0;
+    if (extract_sps_pps(data, size, new_config, cs, full, width, height)) {
         colorspace_ = cs;
         color_full_ = full;
         if (!hw_ready_ || new_config != codec_config_) {
             close_decoder();
             VideoDecoderConfig cfg{};
             cfg.codec = ViddecCodec_H264;
-            cfg.width = 1920;
-            cfg.height = 1080;
+            // 1080 lines are coded as 1088; the decoder takes that as 1080.
+            const bool big = width > 1920 || height > 1088;
+            cfg.width = big ? std::max(width, 1920u) : 1920;
+            cfg.height = big ? std::max(height, 1080u) : 1080;
             cfg.image_count = VIDEO_DECODER_DEFAULT_IMAGES;
             cfg.frame_rate = 60;
             cfg.tiling = ViddecTilingMode_PitchLinear;
@@ -324,6 +336,7 @@ bool VideoDecoder::ensure_decoder(const uint8_t* data, size_t size) {
                 std::fprintf(stderr, "viddec: videoDecoderCreate failed 0x%x\n",
                              rc);
                 error_ = true;
+                if (big) too_big_ = true;
                 return false;
             }
             hw_ready_ = true;

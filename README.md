@@ -15,7 +15,8 @@ the SD card to the new name by itself (sign-in, favorites and settings stay);
 only the old `.nro` has to be deleted by hand.
 
 **Fully working:** sign-in, game library with box art and search, and smooth
-720p / 1080p / 1080p HQ streaming with audio and full controller input.
+720p / 1080p / 1080p HQ streaming with audio and full controller input. 1440p
+on Switch 2 is new and has been tried little.
 
 > **Nintendo Switch 2 support** added by **David Kalil Braga** ([@davidkalil10](https://github.com/davidkalil10)), compatible with **hbmenu** (`ounce-hbmenu`) and **kaiHEN**, using [ounce-devkit](https://github.com/ouncebrew/ounce-devkit) (`libounce` + `OunceVK` + `GSV1/viddec`).
 > Special thanks to **rmrf404** and the original **[rmrf404/green-nx](https://github.com/rmrf404/green-nx)** project (and its contributors) for creating and maintaining the original Nintendo Switch client that made this Switch 2 port possible.
@@ -38,13 +39,28 @@ only the old `.nro` has to be deleted by hand.
 - **Updates itself**: when a new version comes out here it says so, downloads it
   while you are in the library, checks it and puts it in place. Switch 2 only
   needs the app opened again; Switch 1 installs it as the app closes.
+- **Achievements** of each game on its page, with the date, the Gamerscore and
+  how far along the others are.
 - **Settings of each game**: any of them can have its own quality, buttons and
-  the rest.
+  the rest. And, if you like, **other settings for the TV and for the handheld
+  screen**: picture, volume, vibration, gyro and touch.
+- **Your own buttons**: each one can be whatever you want in the game.
+- **Aiming by moving** the controller or the console (off by default): always,
+  or only with LT pressed, with five sensitivities.
+- **Sticks** to your liking: inverted, gentler or quicker, with a deadzone.
+- **Mouse in the menus** (Switch 2): slide a Joy-Con 2 on its edge over the
+  table and a pointer comes out; R or ZR click, its stick is the wheel.
+- **1440p streaming** (Switch 2), for the games Xbox gives it in with Game Pass
+  Ultimate; the rest come in 1080p.
+- **The wait, estimated**, when Xbox has a queue, and a **weak connection
+  notice** over the game when the network is to blame.
 - **Upscaling up to 4K** (Switch 2, off by default, in Settings and in the menu
   over the game): AMD FSR 1 to 1080p, 1440p or 2160p, sharpened by *Sharpness*.
+  Its *Textured* style keeps the grain of wood, stone and cloth.
   It is for a 1440p or 4K TV; the handheld screen is 1080p.
 - **Menu over the game** (**ZL + ZR + down**): volume, upscaling, sharpness,
-  vibration, button layout, debug HUD and the Xbox button.
+  gyro, vibration, button layout, debug HUD and the Xbox button, with the time
+  and the battery.
 - **Up to four players**: the controllers paired with the console as players 2,
   3 and 4 play too, in games that allow it. Only the first one vibrates.
 - **Touch in games** (experimental, off by default, in Settings): one finger on
@@ -63,7 +79,8 @@ only the old `.nro` has to be deleted by hand.
 - **Native WebRTC streaming**: ICE (Teredo), DTLS-SRTP, SCTP data channels,
   RTP video/audio, NACK/PLI recovery — implemented on-console
 - **Hardware H.264 decoding** (`NVDEC` via FFmpeg's `NVTEGRA` hwaccel on Switch 1; native `GSV1` / `viddec` on Switch 2) with **GPU rendering** (`deko3d` zero-copy on Switch 1; `OunceVK` OpenGL ES 3.0 with luma sharpening and debug HUD on Switch 2)
-- Opus audio, 60 fps video, three quality tiers (720p / 1080p / 1080p HQ)
+- Opus audio, 60 fps video, quality tiers of 720p, 1080p, 1080p HQ and, on
+  Switch 2, 1440p
 - **Ad-supported streaming** for free-to-play titles: no subscription needed,
   streamed from Microsoft's ad-supported offering (sessions are capped by the
   server, and the console tells you before you start)
@@ -93,9 +110,10 @@ only the old `.nro` has to be deleted by hand.
 | --- | --- |
 | Library | Left stick / d-pad move (hold to scroll) · **A** open · **X** favorite · **Y** search · **L** / **R** tabs · **-** sort & filter · **left stick press** random game · **ZR** refresh · **ZL** settings · **+** exit |
 | Styles | Press the **right stick** for the next style · right stick turns the selected case · touch works everywhere |
-| Game page | D-pad buttons and screenshots · **A** select · **X** favorite · **Y** full description · **B** back |
+| Game page | D-pad buttons and screenshots · **A** select · **X** favorite · **Y** full description · **R** achievements · **-** its settings · **B** back |
 | Sort & filter | D-pad move · **A** pick · **X** clear filters · **B** back |
 | Settings | Style, colours & fonts, language, stream quality, button layout and the rest · **◀ ▶** change · **A** open |
+| Mouse (Switch 2) | A Joy-Con 2 on its edge: **R** / **ZR** click (**L** / **ZL** on the left one) · its stick scrolls · any other button puts the pointer away |
 | In stream | Xbox controls mapped from the Switch pad · hold **-** + **+** to quit · **ZL + ZR + down** menu · **ZL + ZR + up** controller recovery · **ZL + ZR + -** debug HUD |
 | Menu over the game | D-pad up and down choose · **◀ ▶** change · **A** do it · **B** back to the game |
 
