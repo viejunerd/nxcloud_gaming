@@ -95,6 +95,7 @@ SDL_Texture* g_scene = nullptr;
 SDL_Texture* g_half = nullptr;
 std::array<SDL_Texture*, 2> g_small{};
 bool g_glass_fails = false; // (no such textures here: panes are then tinted only)
+SDL_Texture* g_outer = nullptr; // (where the stage goes: null for the screen, or a picture of it)
 bool g_staged = false;      // (drawing into g_scene)
 bool g_blurred = false;     // (this frame's blur made)
 
@@ -233,6 +234,7 @@ void BeginStage(gnx::gfx::Gfx& gfx, bool glass) {
     g_renderer = gfx.renderer();
     ++g_frame;
     g_staged = g_blurred = false;
+    g_outer = SDL_GetRenderTarget(g_renderer);
     SDL_SetRenderDrawBlendMode(g_renderer, SDL_BLENDMODE_BLEND); // (plain triangles take the renderer's)
     if (g_frame % 300 == 0) {
         for (auto it = g_textures.begin(); it != g_textures.end();) {
@@ -257,7 +259,7 @@ void BeginStage(gnx::gfx::Gfx& gfx, bool glass) {
     }
     if (g_glass_fails || SDL_SetRenderTarget(g_renderer, g_scene) != 0) {
         g_glass_fails = true;
-        SDL_SetRenderTarget(g_renderer, nullptr);
+        SDL_SetRenderTarget(g_renderer, g_outer);
         return;
     }
     g_staged = true;
@@ -269,7 +271,7 @@ void EndStage() {
     Flush();
     g_batch_texture = nullptr;
     if (g_staged) {
-        SDL_SetRenderTarget(g_renderer, nullptr);
+        SDL_SetRenderTarget(g_renderer, g_outer);
         SDL_RenderCopy(g_renderer, g_scene, nullptr, nullptr);
         g_staged = false;
     }

@@ -38,11 +38,12 @@ def between(source, start, end):
 
 
 def used():
-    main, skin, browse, log, engine = (read(p) for p in (
+    main, skin, browse, log, engine, loading = (read(p) for p in (
         "src/switch/main.cpp", "src/switch/skin.cpp", "src/core/browse.cpp",
-        "src/core/play_log.cpp", "src/switch/stream/engine.cpp"))
+        "src/core/play_log.cpp", "src/switch/stream/engine.cpp",
+        "src/switch/loading.cpp"))
     texts = set()
-    for source in (main, skin, browse, log):
+    for source in (main, skin, browse, log, loading):
         for call in re.findall(r"\btrf?\(\s*" + LITERALS + "[,)]", source):
             texts.add(join(call))
         for one, many in re.findall(
@@ -59,6 +60,9 @@ def used():
                  "kGyroSpeedLabels", "kPadLabels", "kXboxLabels"):
         block = between(main, f"const char* {name}[", "};")
         texts |= {join('"%s"' % t) for t in re.findall(r'"([^"]*)"', block)}
+    # The keys of the game, on the loading screen
+    texts |= set(re.findall(r'\{\{"[^}]*\}, "([^"]+)"\}',
+                            between(loading, "kCombos[] = {", "};")))
     # Hints: {"key", "label"}
     for source in (main, skin):
         for label in re.findall(

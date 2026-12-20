@@ -402,15 +402,9 @@ inline constexpr std::pair<const char*, const char*> kFrench[] = {
     {"the saved sign-in. Cloud saves and games are not affected.",
      "la connexion gardée. Sauvegardes et jeux ne sont pas touchés."},
     {"All styles", "Tous les styles"},
-    {"Session", "Session"},
-    {"Video", "Vidéo"},
     {"Back to library", "Retour à la bibliothèque"},
     {"Hold  −  and  +  together to leave the stream",
      "Maintiens  −  et  +  ensemble pour quitter la partie"},
-    {"In the stream:  hold  −  and  +  together to leave   ·   ZL + ZR + up "
-     " if the controller stops responding",
-     "En jeu :  maintiens  −  et  +  pour quitter   ·   ZL + ZR + haut  si "
-     "la manette ne répond plus"},
     {"(attempt {} of {})", "(essai {} sur {})"},
     {"Signing in to your Xbox...", "Connexion à ta Xbox..."},
     {"Signing in to xCloud...", "Connexion à xCloud..."},
@@ -761,8 +755,6 @@ inline constexpr std::pair<const char*, const char*> kFrench[] = {
     {"{} is out", "la {} est sortie"},
 
     // The menu over a game, more players and touch
-    {"ZL + ZR + down  opens the menu: volume, sharpness, buttons...",
-     "ZL + ZR + bas  ouvre le menu : volume, netteté, boutons..."},
     {"Back to the game", "Retour au jeu"},
     {"Press the Xbox button", "Appuyer sur Xbox"},
     {"Leave the game", "Quitter le jeu"},
@@ -873,6 +865,24 @@ inline constexpr std::pair<const char*, const char*> kFrench[] = {
     {"It should be your turn any moment now",
      "Ce devrait être votre tour d'un instant à l'autre"},
     {"Battery {} %", "Batterie {} %"},
+    // Added in 1.7.0
+    {"About the game", "À propos du jeu"},
+    {"Connection", "Connexion"},
+    {"Encryption", "Chiffrement"},
+    {"Hold them to leave the game", "Maintenez-les pour quitter le jeu"},
+    {"If the controller stops responding", "Si la manette ne répond plus"},
+    {"Last time", "Dernière fois"},
+    {"Menu: volume, picture, buttons...", "Menu : volume, image, boutons..."},
+    {"Picture", "Image"},
+    {"Picture and network figures", "Données d'image et de réseau"},
+    {"Server", "Serveur"},
+    {"The last you got", "Vos derniers succès"},
+    {"Time played", "Temps de jeu"},
+    {"While you play", "Pendant la partie"},
+    {"Within your reach", "À votre portée"},
+    {"First time", "Première fois"},
+    {"it usually takes {}", "en général {}"},
+    {"{} % of players have it", "{} % des joueurs l'ont"},
 };
 
 }  // namespace gnx

@@ -63,6 +63,9 @@ public:
 
     bool classic() const { return current_ == 0; }
     const std::string& name() const { return styles_[current_].name; }
+    const std::string& about() const { return styles_[current_].description; }
+    int place() const { return current_; }
+    int count() const { return static_cast<int>(styles_.size()); }
     void step(int direction);   // next style in the cycle
     void refresh_palette();     // the app's colours, from the style in use
     static void plain_palette();  // ... the app's own, over a video

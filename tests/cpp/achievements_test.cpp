@@ -16,13 +16,20 @@ int main() {
        "description":"Done it","lockedDescription":"Do it",
        "progression":{"requirements":[{"current":"25","target":"50"}],
                       "timeUnlocked":"0001-01-01T00:00:00.0000000Z"},
+       "rarity":{"currentCategory":"Rare","currentPercentage":7.5},
+       "mediaAssets":[{"type":"Art","url":"https://a/b"},{"type":"Icon",
+         "url":"http://images-eds-ssl.xboxlive.com/image?url=abc"}],
        "rewards":[{"type":"Gamerscore","value":"30"}]},
       {"name":"First","progressState":"Achieved","isSecret":true,
        "description":"Began","progression":{"timeUnlocked":"2026-01-02T10:00:00Z"},
        "rewards":[{"type":"Gamerscore","value":"10"},{"type":"Art","value":"x"}]},
       {"name":"Later","progressState":"Achieved","description":"Went on",
+       "mediaAssets":[{"type":"Icon","url":"https://elsewhere/x.png"},4],
+       "rarity":{"currentPercentage":"x"},
        "progression":{"timeUnlocked":"2026-03-04T10:00:00Z"},"rewards":null},
       {"name":"The end","progressState":"NotStarted","isSecret":true,
+       "mediaAssets":[{"type":"Icon",
+         "url":"https://images-eds-ssl.xboxlive.com/image?url=spoiler"}],
        "description":"Spoiler","rewards":[{"type":"Gamerscore","value":100}]},
       7]})", list));
     CHECK(list.all.size() == 4 && list.unlocked == 2);
@@ -32,6 +39,11 @@ int main() {
         CHECK(list.all[1].name == "First" && list.all[1].description == "Began");
         CHECK(list.all[2].name == "Half way" && list.all[2].percent == 50 &&
               list.all[2].description == "Do it" && list.all[2].date.empty());
+        CHECK(list.all[2].rarity == 7.5 &&
+              list.all[2].icon == "https://images-eds-ssl.xboxlive.com/"
+                                  "image?url=abc&w=240&h=240&format=jpg");
+        CHECK(list.all[0].rarity == 0 && list.all[0].icon.empty());
+        CHECK(list.all[3].icon.empty());
         CHECK(list.all[3].secret && list.all[3].name.empty() &&
               list.all[3].description.empty() && list.all[3].score == 100);
     }

@@ -46,6 +46,7 @@
 #include "../core/xcloud_protocol.hpp"
 #include "covers.hpp"
 #include "gfx.hpp"
+#include "loading.hpp"
 #include "names.hpp"
 #include "pointer.hpp"
 #include "qr.hpp"
@@ -555,6 +556,13 @@ struct App {
     struct PageHit { SDL_Rect rect; bool shot; int index; };
     std::vector<PageHit> page_hits;  // what a tap reaches
     PlayLog play_log;
+    SDL_Texture* preview[2] = {};  // the library, small, for Settings
+    Uint32 preview_at = 0;         // when it was last drawn
+    LoadingScreen loading;      // from Play until the picture arrives
+    float frame_time = 0;       // of the frame being drawn, in seconds
+    bool load_shown = false;    // ... and has not been faded out yet
+    bool load_timed = false;    // the connection under way counts for...
+    std::map<std::string, int> load_times;  // ... what it usually takes
     std::vector<HomeConsole> consoles;  // linked Xboxes; empty = hide feature
     bool launching_home = false;        // what the current stream targets
     int console_cursor = 0;             // selected console (list + launches)
@@ -1851,6 +1859,13 @@ void launch_stream(App& app, bool home) {
     app.menu = {};
     app.touches.clear();
     app.finger_in_game = false;
+    app.loading.start();
+    app.load_shown = app.load_timed = true;
+    // What the loading screen shows of the game.
+    app.achievements = nullptr;
+    app.store_pages->open(app.launch_game.product_id,
+                          kUiLanguageLocales[ui_language()],
+                          app.auth->xbox_live_token());
     cancel_refresh(app);
 #ifdef GNX_NATIVE_STREAM
     QualityTier tier = static_cast<QualityTier>(app.play_settings.quality);
@@ -3561,6 +3576,90 @@ std::vector<SettingRow> setting_rows(const App& app) {
     return rows;
 }
 
+int draw_text_wrapped(App& app, const std::string& text, int x, int y,
+                      gfx::FontSize size, gfx::Color color, int max_width,
+                      int line_height, int max_lines);
+
+void drop_preview(App& app) {
+    for (SDL_Texture*& texture : app.preview) {
+        if (texture) SDL_DestroyTexture(texture);
+        texture = nullptr;
+    }
+}
+
+// The library as the style in use shows it, with the player's own games and
+// moving, in a corner of another screen. Whole and then halved: from one to the
+// other at once it would come out in crumbs.
+void draw_library_preview(App& app, const SDL_Rect& rect, bool lively) {
+    SDL_Renderer* renderer = app.gfx.renderer();
+    if (!app.preview[0]) {
+        for (int i = 0; i < 2; ++i) {
+            app.preview[i] = SDL_CreateTexture(
+                renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET,
+                gfx::kWidth >> i, gfx::kHeight >> i);
+            if (!app.preview[i]) {
+                drop_preview(app);
+                return app.gfx.fill(rect, gfx::kBar);
+            }
+            SDL_SetTextureScaleMode(app.preview[i], SDL_ScaleModeLinear);
+            SDL_SetTextureBlendMode(app.preview[i], SDL_BLENDMODE_NONE);
+        }
+        app.preview_at = 0;
+    }
+    // Half the frames will do, and fewer when it is not what is looked at.
+    const Uint32 now = SDL_GetTicks(), since = now - app.preview_at;
+    if (app.preview_at == 0 || since >= (lively ? 30u : 100u)) {
+        app.preview_at = std::max<Uint32>(now, 1);
+        // What can be pressed is this screen's, not the one in the corner.
+        const std::vector<HintHit> hints = app.hint_hits;
+        const std::vector<RowHit> rows = app.row_hits;
+        if (SDL_SetRenderTarget(renderer, app.preview[0]) == 0) {
+            app.gfx.fill({0, 0, gfx::kWidth, gfx::kHeight}, gfx::kBg);
+            draw_library(app, std::min(0.1f, since / 1000.0f));
+            SDL_SetRenderTarget(renderer, app.preview[1]);
+            SDL_RenderCopy(renderer, app.preview[0], nullptr, nullptr);
+        }
+        SDL_SetRenderTarget(renderer, nullptr);
+        app.hint_hits = hints;
+        app.row_hits = rows;
+    }
+    app.gfx.draw_texture(app.preview[1], rect);
+}
+
+// The style's row in Settings: as tall as several, with the preview in it.
+void draw_style_row(App& app, const SettingRow& style, const SDL_Rect& row,
+                    int index, bool focused) {
+    const int h = row.h - 32, w = h * gfx::kWidth / gfx::kHeight;
+    const SDL_Rect view = {row.x + row.w - 16 - w, row.y + 16, w, h};
+    draw_library_preview(app, view, focused);
+    app.gfx.frame({view.x, view.y, view.w, view.h},
+                  focused ? gfx::kFocus : gfx::kChipEdge, focused ? 3 : 2);
+
+    const int x = row.x + 68, room = view.x - x - 48;
+    app.gfx.text(tr(style.title), x, row.y + 24, gfx::FontSize::Body,
+                 gfx::kText);
+    const std::string place = trf("{} of {}", std::to_string(app.skin.place() + 1),
+                                  std::to_string(app.skin.count()));
+    app.gfx.text(place,
+                 x + room - app.gfx.text_width(place, gfx::FontSize::Small),
+                 row.y + 32, gfx::FontSize::Small, gfx::kTextDim);
+    int nx = x;
+    if (focused) {
+        app.gfx.text("‹", nx, row.y + 90, gfx::FontSize::Title, gfx::kTextDim);
+        app.row_hits.push_back({{nx - 24, row.y + 80, 80, 90}, index, -1});
+        nx += 44;
+    }
+    nx += app.gfx.text(
+              fit_text(app, style.value, gfx::FontSize::Title, room - 100), nx,
+              row.y + 90, gfx::FontSize::Title,
+              focused ? gfx::kFocus : gfx::kAccent) +
+          24;
+    if (focused)
+        app.gfx.text("›", nx, row.y + 90, gfx::FontSize::Title, gfx::kTextDim);
+    draw_text_wrapped(app, tr(app.skin.about()), x, row.y + 178,
+                      gfx::FontSize::Small, gfx::kTextDim, room, 36, 3);
+}
+
 void draw_settings(App& app) {
     const int owner = find_game(app, app.settings_game);
     app.gfx.text(owner < 0 ? tr("Settings") +
@@ -3587,25 +3686,38 @@ void draw_settings(App& app) {
     // a linked console) overflow that, so instead of shrinking rows further the
     // list scrolls: an 8-row window slides only when the cursor crosses its
     // edge, and dots mark hidden rows. Up to 7 rows keeps the original 108/92.
-    constexpr int kVisibleRows = 8;
-    int shown = std::min(static_cast<int>(rows.size()), kVisibleRows);
+    // The style's row takes the place of four: it shows what it looks like.
+    constexpr int kVisibleRows = 8, kStyleRows = 4;
+    const int count = static_cast<int>(rows.size());
+    auto places = [&rows](int from, int to) {  // both included
+        int sum = 0;
+        for (int i = from; i <= to; ++i)
+            sum += rows[i].id == SettingId::Style ? kStyleRows : 1;
+        return sum;
+    };
     // It moves only as far as needed to have the cursor in it.
     int& first = app.settings_first;
-    first = std::clamp(first, app.settings_cursor - (kVisibleRows - 1),
-                       app.settings_cursor);
-    first = std::clamp(first, 0, static_cast<int>(rows.size()) - shown);
+    first = std::clamp(first, 0, app.settings_cursor);
+    while (places(first, app.settings_cursor) > kVisibleRows) ++first;
+    while (first > 0 && places(first - 1, count - 1) <= kVisibleRows) --first;
+    int shown = 0;
+    while (first + shown < count && places(first, first + shown) <= kVisibleRows)
+        ++shown;
     int pitch = shown <= 6 ? 108 : shown <= 7 ? 92 : 78;
     int row_h = shown <= 7 ? 96 : 70;
+    if (places(first, first + shown - 1) != shown) pitch = 78, row_h = 70;
     if (first > 0)
         app.gfx.text("· · ·", 120 + (gfx::kWidth - 240) / 2 - 24, 140,
                      gfx::FontSize::Small, gfx::kFaint);
     if (first + shown < static_cast<int>(rows.size()))
         app.gfx.text("· · ·", 120 + (gfx::kWidth - 240) / 2 - 24,
-                     170 + (shown - 1) * pitch + row_h + 4,
+                     170 + (places(first, first + shown - 1) - 1) * pitch +
+                         row_h + 4,
                      gfx::FontSize::Small, gfx::kFaint);
     for (int i = first; i < first + shown; ++i) {
-        SDL_Rect row = {120, 170 + (i - first) * pitch, gfx::kWidth - 240,
-                        row_h};
+        SDL_Rect row = {120, 170 + places(first, i - 1) * pitch,
+                        gfx::kWidth - 240,
+                        (places(i, i) - 1) * pitch + row_h};
         int text_y = row.y + (row.h - 44) / 2;
         bool focused = i == app.settings_cursor;
         app.row_hits.push_back({row, i});
@@ -3618,6 +3730,10 @@ void draw_settings(App& app) {
             app.gfx.frame({row.x - 4, row.y - 4, row.w + 8, row.h + 8},
                           {gfx::kFocus.r, gfx::kFocus.g, gfx::kFocus.b, 90},
                           5);
+        }
+        if (rows[i].id == SettingId::Style) {
+            draw_style_row(app, rows[i], row, i, focused);
+            continue;
         }
         app.gfx.text(tr(rows[i].title), row.x + 68, text_y,
                      gfx::FontSize::Body, gfx::kText);
@@ -3958,8 +4074,138 @@ int draw_error_card(App& app, const SDL_Rect& card, const char* title,
     return y;
 }
 
+// What connecting takes, in seconds: to an Xbox and to the cloud apart.
+std::string load_times_path() { return data_path("load-times.json"); }
+
+void read_load_times(App& app) {
+    std::ifstream in(load_times_path());
+    const json data = json::parse(in, nullptr, false);
+    if (!data.is_object()) return;
+    for (const auto& [where, seconds] : data.items())
+        if (seconds.is_number())
+            app.load_times[where] =
+                std::clamp(seconds.get<int>(), 0, 600);
+}
+
+// The picture has arrived. Near what it has been taking, not what it took once.
+void note_load_time(App& app) {
+    if (!app.load_timed) return;
+    app.load_timed = false;
+    const int took = std::clamp(static_cast<int>(app.loading.seconds()), 1, 600);
+    int& usual = app.load_times[app.launching_home ? "home" : "cloud"];
+    usual = usual > 0 ? (usual * 2 + took + 1) / 3 : took;
+    std::ofstream(load_times_path()) << json(app.load_times).dump();
+}
+
+// From Play until the game's picture. `cover`: how far it is gone into black,
+// which is what the video comes out of.
+void draw_connecting(App& app, const std::string& status, int step, int wait,
+                     float dt, float cover = 0) {
+    const Game& game = app.launch_game;
+    const bool is_game = !game.product_id.empty();
+    const char* locale = kUiLanguageLocales[ui_language()];
+    LoadingView view;
+    view.title = game.name.empty() ? game.title_id : game.name;
+    view.item.title = view.title;
+    view.item.publisher = game.publisher;
+    view.item.color =
+        skin_color(is_game ? cover_hue(game.title_id) : gfx::palette.accent);
+    if (is_game) view.item.cover = game_poster(app, game, 720);
+
+    const StorePage* page = nullptr;
+    const bool asked = is_game && app.store_pages->state(game.product_id, locale,
+                                                         &page) ==
+                                      StorePages::State::Loading;
+    view.boxed = is_game;
+    const int hero = game.hero_url.empty() ? 0 : 1;
+    view.pictures =
+        hero + (page ? std::min<int>(page->screenshots.size(), 8) : 0);
+    view.picture = [&](int index) {
+        return index < hero ? game_hero(app, game)
+                            : screenshot(app, game, *page, index - hero, true);
+    };
+
+    view.chips.push_back(
+        app.launching_home
+            ? console_label(app)
+            : std::string("xCloud  ·  ") +
+                  tr(kQualityLabels[app.play_settings.quality]));
+    const std::time_t now = std::time(nullptr);
+    char clock[16];
+    std::strftime(clock, sizeof(clock), "%H:%M", std::localtime(&now));
+    const int battery = battery_percent();
+    view.chips.push_back(battery < 0 ? std::string(clock)
+                                     : std::string(clock) + "  ·  " +
+                                           trf("Battery {} %",
+                                               std::to_string(battery)));
+
+    if (is_game) {
+        view.about = game.publisher;
+        const std::string genres = game_tag_list(game, 'g', 3);
+        if (!genres.empty())
+            view.about += (view.about.empty() ? "" : "  ·  ") + genres;
+        if (leaving_soon(game))
+            view.notice = tr("Leaves ") + pretty_date(game.leaving);
+        else if (game.needs_ad_offering() && game.max_session_secs > 0 &&
+                 !app.launching_home)
+            view.notice = trf("sessions end after {} minutes",
+                              std::to_string(game.max_session_secs / 60));
+        const PlayLog::Entry& entry = app.play_log.of(game.title_id);
+        const std::string played = played_text(entry.seconds);
+        if (played.empty()) {
+            view.figures.push_back({tr("Time played"), tr("First time")});
+        } else {
+            view.figures.push_back({tr("Time played"), played});
+            view.figures.push_back({tr("Last time"),
+                                    last_played_text(entry.last, now)});
+        }
+        auto dated = [&](const char* what, const std::string& iso) {
+            const std::string date = pretty_date(iso);
+            if (!date.empty() && !asked) view.facts.push_back(tr(what) + date);
+        };
+        dated("Released ", game.released);
+        dated("Added ", game.added);
+        if (page) view.description = page->description;
+        app.achievements =
+            app.store_pages->achievements(game.product_id, locale);
+        view.achievements = app.achievements;
+        view.achievements_line = achievements_line(app);
+        view.icon = [&app](const Achievement& one) -> const Covers::Image* {
+            if (one.icon.empty()) return nullptr;
+            return app.covers->picture(
+                "ach." + std::to_string(std::hash<std::string>{}(one.icon)),
+                one.icon);
+        };
+    } else {
+        view.about = tr("Remote play over your network");
+    }
+
+    view.status = status;
+    view.step = std::clamp(step, 0, kLoadingSteps - 1);
+    // Time in a queue says nothing of the next time.
+    if (wait >= 0) {
+        app.load_timed = false;
+        view.wait = wait == 0
+                        ? std::string(tr("It should be your turn any moment now"))
+                        : trf("Xbox estimates a wait of {} min",
+                              std::to_string((wait + 59) / 60));
+    }
+    auto usual = app.load_times.find(app.launching_home ? "home" : "cloud");
+    if (usual != app.load_times.end() && wait < 0) view.usual = usual->second;
+
+    app.loading.draw(app.gfx, view, dt);
+    draw_header(app);
+    std::vector<Hint> hints;
+    if (app.loading.pages() > 1) hints.push_back({"◀ ▶", "Change"});
+    hints.push_back({"B", "Cancel"});
+    draw_hints(app, hints, /*with_bar=*/false);
+    if (cover > 0)
+        app.gfx.fill({0, 0, gfx::kWidth, gfx::kHeight},
+                     {0, 0, 0, static_cast<Uint8>(255 * cover)});
+}
+
 // Map the engine's status line onto the 4 real connection stages shown under
-// the progress bar (card 1h).
+// the progress bar.
 // The engine's stage, which may end in "... (attempt 2 of 6)".
 std::string stream_status(const std::string& status) {
     size_t at = status.find(" (attempt "), of = status.find(" of ", at);
@@ -4036,76 +4282,9 @@ void draw_stream(App& app, SDL_Joystick* joystick) {
         return;
     }
 
-    // Connecting (card 1h): the cover the user just chose, honest stage
-    // labels for the 4 real engine phases, and a bar that moves per phase.
-    SDL_Rect mini = {gfx::kWidth / 2 - 80, 300, 160, 240};
-    SDL_Texture* cover =
-        app.covers->get(picture_key(app, app.launch_game),
-                        app.launch_game.box_art_url);
-    if (cover)
-        app.gfx.draw_texture(cover, mini);
-    else
-        draw_cover_fallback(app, app.launch_game, mini, gfx::FontSize::Title);
-
-    const std::string& label =
-        app.launch_game.name.empty() ? app.launch_game.title_id
-                                     : app.launch_game.name;
-    app.gfx.text_centered(label, gfx::kWidth / 2, 584, gfx::FontSize::Title,
-                          gfx::kText);
-    app.gfx.text_centered(stream_status(app.engine->status()), gfx::kWidth / 2, 664,
-                          gfx::FontSize::Note, gfx::kTextDim);
-
-    const int wait = app.engine->wait_seconds();
-    if (wait >= 0)
-        app.gfx.text_centered(
-            wait == 0 ? std::string(tr("It should be your turn any moment now"))
-                      : trf("Xbox estimates a wait of {} min",
-                            std::to_string((wait + 59) / 60)),
-            gfx::kWidth / 2, 700, gfx::FontSize::Small, gfx::kWarn);
-
-    int phase = stream_phase(app.engine->status());
-    SDL_Rect track = {gfx::kWidth / 2 - 280, 736, 560, 6};
-    app.gfx.fill(track, gfx::kChip);
-    app.gfx.fill({track.x, track.y, 140 * (phase + 1), 6}, gfx::kFocus);
-
-    const char* stages[4] = {"Session", "ICE", "DTLS", "Video"};
-    int total = 0;
-    for (int i = 0; i < 4; ++i)
-        total += app.gfx.text_width(tr(stages[i]), gfx::FontSize::Small) + 32;
-    int sx = (gfx::kWidth - (total - 32)) / 2;
-    for (int i = 0; i < 4; ++i) {
-        gfx::Color color = i < phase ? gfx::kFocus
-                           : i == phase ? gfx::kText
-                                        : gfx::kFaint;
-        sx += app.gfx.text(tr(stages[i]), sx, 768, gfx::FontSize::Small, color) +
-              32;
-    }
-
-    // In-stream controls, taught here because once deko3d owns the display
-    // no overlay can be drawn on Switch — this screen is the last chance.
-    app.gfx.text_centered(
-        tr("In the stream:  hold  −  and  +  together to leave   ·   "
-           "ZL + ZR + up  if the controller stops responding"),
-        gfx::kWidth / 2, 920, gfx::FontSize::Small, gfx::kTextDim);
-    app.gfx.text_centered(
-        tr("ZL + ZR + down  opens the menu: volume, sharpness, buttons..."),
-        gfx::kWidth / 2, 880, gfx::FontSize::Small, gfx::kText);
-
-    // Source/quality chip, top right.
-    std::string quality =
-        app.launching_home
-            ? (app.consoles.empty() || app.consoles[0].name.empty()
-                   ? std::string(tr("Your Xbox"))
-                   : app.consoles[0].name)
-            : std::string("xCloud · ") +
-                  tr(kQualityLabels[app.play_settings.quality]);
-    int qw = app.gfx.text_width(quality, gfx::FontSize::Small) + 40;
-    app.gfx.fill({gfx::kWidth - kMargin - qw, 48, qw, 44},
-                 {gfx::kSurface.r, gfx::kSurface.g, gfx::kSurface.b, 217});
-    app.gfx.text(quality, gfx::kWidth - kMargin - qw + 20, 54,
-                 gfx::FontSize::Small, gfx::kTextDim);
-
-    draw_hints(app, {{"B", "Cancel"}}, /*with_bar=*/false);
+    const std::string status = app.engine->status();
+    draw_connecting(app, stream_status(status), stream_phase(status),
+                    app.engine->wait_seconds(), app.frame_time);
 }
 #endif
 
@@ -5129,6 +5308,7 @@ int main(int argc, char** argv) {
     app.skin.load(data_dir());
     app.favorites = load_id_list("favorites.json");
     app.history = load_id_list("history.json");
+    read_load_times(app);
     app.play_log.load(user_path("playtime.json"));
     app.saved_filters = load_saved_filters();
     app.game_settings = load_game_settings();
@@ -5868,6 +6048,13 @@ int main(int argc, char** argv) {
                 } else if (input.b) {  // cancel while connecting
                     app.engine->stop();
                     app.scene = Scene::Library;
+                } else {
+                    app.loading.turn(
+                        (input.right || input.r || input.swipe_cols > 0) -
+                        (input.left || input.l || input.swipe_cols < 0));
+                    const SDL_Point at = {input.touch_x, input.touch_y};
+                    if (input.touch && app.loading.on_panel(at.x, at.y))
+                        app.loading.turn(1);
                 }
                 break;
             }
@@ -5914,7 +6101,38 @@ int main(int argc, char** argv) {
         bool want_deko =
             app.scene == Scene::Stream &&
             app.engine->state() == stream::EngineState::Streaming;
+        // A game that is not connecting has the app's own colours: a light
+        // style's dark text could not be read over the video.
+        static bool plain = false;
+        {
+            const stream::EngineState now = app.engine->state();
+            const bool over_video = app.scene == Scene::Stream &&
+                                    (now == stream::EngineState::Streaming ||
+                                     now == stream::EngineState::Failed ||
+                                     now == stream::EngineState::Stopped);
+            if (want_deko && !app.deko_active) {
+                note_load_time(app);
+                // Gone into black, which is what the video comes out of. Not
+                // again if the display could not be handed over.
+                const int steps = app.load_shown ? 10 : 0;
+                app.load_shown = false;
+                for (int step = 1; step <= steps; ++step) {
+                    app.covers->pump();
+                    app.gfx.begin_frame();
+                    draw_connecting(app, stream_status(app.engine->status()),
+                                    kLoadingSteps - 1, -1, 0.016f,
+                                    step / 10.0f);
+                    app.gfx.end_frame();
+                }
+            }
+            if (plain != over_video) {
+                plain = over_video;
+                if (plain) Skin::plain_palette();
+                else app.skin.refresh_palette();
+            }
+        }
         if (want_deko && !app.deko_active) {
+            drop_preview(app);
             app.covers->drop_textures();  // textures die with the renderer
             app.skin.drop_textures();
             app.gfx.suspend();
@@ -5976,17 +6194,11 @@ int main(int argc, char** argv) {
         app.covers->pump();
         // A resolved name can change what the query matches, so re-filter.
         if (app.names->pump(app.games)) apply_filter(app);
-        // Over the video the app wears its own colours: a light style's dark
-        // text could not be read there.
-        static bool plain = false;
-        if (plain != (app.scene == Scene::Stream)) {
-            plain = !plain;
-            if (plain) Skin::plain_palette();
-            else app.skin.refresh_palette();
-        }
         const Uint32 frame_at = SDL_GetTicks();
         const float dt = std::min(0.1f, (frame_at - app.last_frame) / 1000.0f);
         app.last_frame = frame_at;
+        app.frame_time = dt;
+        if (app.scene != Scene::Settings) drop_preview(app);
         app.gfx.begin_frame();
         app.row_hits.clear();
         switch (app.scene) {
@@ -6057,6 +6269,7 @@ int main(int argc, char** argv) {
     app.pointer.shutdown();
     std::remove(data_path("pointer-starting").c_str());
     breadcrumb("pointer stopped");
+    drop_preview(app);
     app.covers.reset();
     app.skin.drop_textures();
     app.names.reset();

@@ -21,6 +21,51 @@ on Switch 2 is new and has been tried little.
 > **Nintendo Switch 2 support** added by **David Kalil Braga** ([@davidkalil10](https://github.com/davidkalil10)), compatible with **hbmenu** (`ounce-hbmenu`) and **kaiHEN**, using [ounce-devkit](https://github.com/ouncebrew/ounce-devkit) (`libounce` + `OunceVK` + `GSV1/viddec`).
 > Special thanks to **rmrf404** and the original **[rmrf404/green-nx](https://github.com/rmrf404/green-nx)** project (and its contributors) for creating and maintaining the original Nintendo Switch client that made this Switch 2 port possible.
 
+## What it looks like
+
+![Going through the styles in Settings](docs/screenshots/styles.webp)
+
+**Twenty-six library styles**, one press of the right stick apart. Settings shows
+the one in use live, with your own games in it.
+
+| | |
+| --- | --- |
+| ![Coverflow, with the latest additions](docs/screenshots/library-news.jpg) **Coverflow**, and the notice of the latest additions | ![Classic](docs/screenshots/library-classic.jpg) **Classic**, the app's own grid |
+| ![Glass, changing its colours](docs/screenshots/look.jpg) **Colours & fonts** of each style, seen as you change them | ![List of styles](docs/screenshots/styles-list.jpg) **The list of styles**, each shown as you move over it |
+
+![Twenty more of the styles](docs/screenshots/all-styles.jpg)
+
+### What this version adds
+
+What is in neither green-nx nor its Switch 2 port, besides the styles above,
+which come with their engine from
+[nx2-flow](https://github.com/Olmectron/nx2-flow).
+
+**A loading screen worth looking at.** The game's pictures and its case, the
+achievements nearest to you and the last you got, and each step of the
+connection with the time it usually takes. It wears the colours of the style in
+use.
+
+![Loading a game](docs/screenshots/loading.webp)
+
+| | |
+| --- | --- |
+| ![Game page](docs/screenshots/game-page.jpg) **Fuller game pages**: pictures, price, time played and achievements | ![Achievements](docs/screenshots/achievements.jpg) **Achievements**, with the date and how far along the others are |
+| ![Browse tab](docs/screenshots/browse.jpg) **Browse tab**: the whole catalog | ![Sort and filter](docs/screenshots/filters.jpg) **Sort & filter**, and save the search |
+| ![Menu over the game](docs/screenshots/menu.jpg) **Menu over the game** (ZL + ZR + down) | ![Mouse pointer](docs/screenshots/mouse.jpg) **Mouse in the menus** (Joy-Con 2, Switch 2) |
+| ![Change buttons](docs/screenshots/buttons.jpg) **Your own buttons** | ![Settings of one game](docs/screenshots/settings-game.jpg) **Settings of each game**, here with gyro aiming |
+| ![Settings of the TV](docs/screenshots/settings-upscale.jpg) **TV and handheld** with settings of their own | ![Weak connection](docs/screenshots/weak.jpg) **Weak connection notice** |
+
+**Upscaling up to 4K** (Switch 2), with AMD FSR 1. A piece of a 1080p picture
+taken to 2160p; open it to see it whole:
+
+![Off, clean and textured](docs/screenshots/upscaling.jpg)
+
+<sub>These are drawn on a computer by the app's own code, not captured on a
+console. The catalog, covers and pictures are the Microsoft store's, and belong
+to their owners; the achievements and the time played are made up, and the game
+behind the menu and the upscaling is one of the store's pictures.</sub>
+
 ## Features
 
 - Microsoft **device-code sign-in** (no password typed on console); tokens
@@ -39,6 +84,10 @@ on Switch 2 is new and has been tried little.
 - **Updates itself**: when a new version comes out here it says so, downloads it
   while you are in the library, checks it and puts it in place. Switch 2 only
   needs the app opened again; Switch 1 installs it as the app closes.
+- **A loading screen worth looking at**: the game's own pictures and its case,
+  your achievements in it (the nearest ones first), how long you have played,
+  what the buttons do, and each step of the connection with the time it usually
+  takes. **◀ ▶** goes through it.
 - **Achievements** of each game on its page, with the date, the Gamerscore and
   how far along the others are.
 - **Settings of each game**: any of them can have its own quality, buttons and
@@ -72,8 +121,8 @@ on Switch 2 is new and has been tried little.
   language and accessibility
 - **26 library styles**: 3D shelves, cover flow, carousels, grids, lists, glass
   and pixel-art cartridges, or the classic grid — each with its
-  colours, font, glass and 3D cases to change, plus styles of your own from the
-  SD card (see [Styles](#styles))
+  colours, font, glass and 3D cases to change, and a live preview in Settings,
+  plus styles of your own from the SD card (see [Styles](#styles))
 - Menus in **English, Spanish, French, German, Italian and Portuguese**: the console's language by default, or the one
   picked in Settings → Language (the games' own is *Game language*)
 - **Native WebRTC streaming**: ICE (Teredo), DTLS-SRTP, SCTP data channels,
@@ -119,8 +168,9 @@ on Switch 2 is new and has been tried little.
 
 ## Styles
 
-**Settings → Style** lists every style and shows each one live as you move over
-it: **A** uses it, **◀ ▶** leaves it out of (or puts it back in) the ones a
+**Settings → Style** shows the style in use, live and with your own games:
+**◀ ▶** goes to another one. **A** opens the list of them all, each shown as you
+move over it: there **A** uses it, **◀ ▶** leaves it out of (or puts it back in) the ones a
 stick press goes through. **Settings → Colours & fonts** changes the look of
 the style in use — background, accent, text and panel colours (from swatches,
 or typed as `#RRGGBB`), font, text size, glass, reflections, 3D cases. Every

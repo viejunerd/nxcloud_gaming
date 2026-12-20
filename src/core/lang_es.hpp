@@ -418,15 +418,9 @@ inline constexpr std::pair<const char*, const char*> kSpanish[] = {
     {"All styles", "Todos los estilos"},
 
     // Streaming
-    {"Session", "Sesión"},
-    {"Video", "Vídeo"},
     {"Back to library", "Volver a la biblioteca"},
     {"Hold  −  and  +  together to leave the stream",
      "Mantén  −  y  +  a la vez para salir del juego"},
-    {"In the stream:  hold  −  and  +  together to leave   ·   ZL + ZR + up  "
-     "if the controller stops responding",
-     "Jugando:  mantén  −  y  +  a la vez para salir   ·   ZL + ZR + arriba  "
-     "si el mando deja de responder"},
     {"(attempt {} of {})", "(intento {} de {})"},
     {"Signing in to your Xbox...", "Iniciando sesión en tu Xbox..."},
     {"Signing in to xCloud...", "Iniciando sesión en xCloud..."},
@@ -780,8 +774,6 @@ inline constexpr std::pair<const char*, const char*> kSpanish[] = {
     {"{} is out", "ya está la {}"},
 
     // The menu over a game, more players and touch
-    {"ZL + ZR + down  opens the menu: volume, sharpness, buttons...",
-     "ZL + ZR + abajo  abre el menú: volumen, nitidez, botones..."},
     {"Back to the game", "Volver al juego"},
     {"Press the Xbox button", "Pulsar el botón Xbox"},
     {"Leave the game", "Salir del juego"},
@@ -892,6 +884,24 @@ inline constexpr std::pair<const char*, const char*> kSpanish[] = {
     {"It should be your turn any moment now",
      "Debería tocarte de un momento a otro"},
     {"Battery {} %", "Batería {} %"},
+    // Added in 1.7.0
+    {"About the game", "Sobre el juego"},
+    {"Connection", "Conexión"},
+    {"Encryption", "Cifrado"},
+    {"Hold them to leave the game", "Mantenlos para salir del juego"},
+    {"If the controller stops responding", "Si el mando deja de responder"},
+    {"Last time", "Última vez"},
+    {"Menu: volume, picture, buttons...", "Menú: volumen, imagen, botones..."},
+    {"Picture", "Imagen"},
+    {"Picture and network figures", "Datos de imagen y de red"},
+    {"Server", "Servidor"},
+    {"The last you got", "Los últimos que conseguiste"},
+    {"Time played", "Tiempo jugado"},
+    {"While you play", "Mientras juegas"},
+    {"Within your reach", "A tu alcance"},
+    {"First time", "Primera vez"},
+    {"it usually takes {}", "suele tardar {}"},
+    {"{} % of players have it", "Lo tiene el {} % de los jugadores"},
 };
 
 }  // namespace gnx

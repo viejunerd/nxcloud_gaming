@@ -35,6 +35,15 @@ double number_at(const json& object, const char* key) {
                : 0;
 }
 
+// They are as large as a screen, and Xbox's picture service gives them at any
+// size. From anywhere else they are left out: a dozen of those is too much.
+std::string small_picture(const std::string& url) {
+    const std::string service = "://images-eds-ssl.xboxlive.com/image?";
+    const size_t at = url.find(service);
+    if (at == std::string::npos || at > 5) return "";
+    return "https" + url.substr(at) + "&w=240&h=240&format=jpg";
+}
+
 }  // namespace
 
 bool parse_achievements(const std::string& body, AchievementList& list) {
@@ -60,6 +69,15 @@ bool parse_achievements(const std::string& body, AchievementList& list) {
                 if (reward.is_object() &&
                     text_at(reward, "type") == "Gamerscore")
                     one.score += static_cast<int>(number_at(reward, "value"));
+        const double share =
+            number_at(child(entry, "rarity"), "currentPercentage");
+        if (share > 0 && share <= 100) one.rarity = share;
+        const json& media = child(entry, "mediaAssets");
+        if (media.is_array() && (one.unlocked || !one.secret))
+            for (const json& asset : media)
+                if (asset.is_object() && one.icon.empty() &&
+                    text_at(asset, "type") == "Icon")
+                    one.icon = small_picture(text_at(asset, "url"));
         const json& progression = child(entry, "progression");
         if (one.unlocked) {
             one.date = text_at(progression, "timeUnlocked").substr(0, 10);

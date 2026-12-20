@@ -14,6 +14,8 @@ struct Achievement {
     std::string date;               // unlocked on, "YYYY-MM-DD"; may be empty
     int score = 0;
     int percent = 0;  // of the way there, for those that count something
+    double rarity = 0;  // percent of the players that have it; 0: not told
+    std::string icon;   // its picture, to be asked for small; may be empty
     bool unlocked = false;
     bool secret = false;
 };
