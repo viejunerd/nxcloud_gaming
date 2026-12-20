@@ -13,6 +13,7 @@ namespace {
 constexpr uint16_t kReportGamepad = 2;
 constexpr uint16_t kReportPointer = 4;
 constexpr uint16_t kReportClientMetadata = 8;
+constexpr uint16_t kReportMouse = 32;
 
 template <typename T>
 void put(std::vector<uint8_t>& out, T value) {
@@ -119,6 +120,23 @@ std::vector<uint8_t> InputSerializer::touch_packet(const TouchEvent& touch,
     put<uint32_t>(out, up ? 0 : at(touch.x, width));
     put<uint32_t>(out, up ? 0 : at(touch.y, height));
     out.push_back(touch.type);
+    return out;
+}
+
+std::vector<uint8_t> InputSerializer::mouse_packet(const MouseEvent& mouse,
+                                                   double elapsed_ms) {
+    std::vector<uint8_t> out;
+    out.reserve(14 + 1 + 18);
+    put<uint16_t>(out, kReportMouse);
+    put<uint32_t>(out, ++sequence_);
+    put<double>(out, elapsed_ms);
+    out.push_back(1);  // events
+    put<int32_t>(out, mouse.x);
+    put<int32_t>(out, mouse.y);
+    put<int32_t>(out, 0);  // wheel, sideways and up
+    put<int32_t>(out, 0);
+    out.push_back(mouse.buttons);
+    out.push_back(0);  // relative
     return out;
 }
 

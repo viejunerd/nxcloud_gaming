@@ -51,6 +51,16 @@ struct TouchEvent {
     float x = 0, y = 0;
 };
 
+// What a mouse did since the last one: how far it went, and what it has down.
+struct MouseEvent {
+    enum Button : uint8_t { Left = 1, Right = 2, Middle = 4 };
+    int32_t x = 0, y = 0;  // to the right, and down
+    uint8_t buttons = 0;
+    bool operator==(const MouseEvent& o) const {
+        return x == o.x && y == o.y && buttons == o.buttons;
+    }
+};
+
 // Serializes gamepad reports for the "input" channel with a running sequence.
 class InputSerializer {
 public:
@@ -63,6 +73,10 @@ public:
     // pointer report (xbox-xcloud-player, channel/input/packet.ts).
     std::vector<uint8_t> touch_packet(const TouchEvent& touch, int width,
                                       int height, double elapsed_ms);
+
+    // Relative movement, as the reference client's mouse report.
+    std::vector<uint8_t> mouse_packet(const MouseEvent& mouse,
+                                      double elapsed_ms);
 
     // The server must see contiguous sequence numbers (the reference client
     // assigns them at actual send time, so it can never skip one). A packet

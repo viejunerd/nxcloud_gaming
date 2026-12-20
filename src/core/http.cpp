@@ -87,6 +87,33 @@ void Http::download(const std::string& url, std::FILE* out, long long from,
     request("GET", url, nullptr, {"User-Agent: nxcloud-gaming"}, &to);
 }
 
+int Http::reach_ms(const std::string& url) {
+    // Plain: the console has few TLS sessions, and that would be three trips.
+    std::string plain = url;
+    if (plain.rfind("https://", 0) == 0) plain.replace(0, 8, "http://");
+    plain = plain.substr(0, plain.find('/', 7));
+    if (plain.find(':', 7) == std::string::npos) plain += ":443";
+    CURL* curl = curl_easy_init();
+    if (!curl) return -1;
+    curl_easy_setopt(curl, CURLOPT_URL, plain.c_str());
+    curl_easy_setopt(curl, CURLOPT_CONNECT_ONLY, 1L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 2000L);
+    if (abort_flag_) {
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, abort_cb);
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, abort_flag_);
+    }
+    int ms = -1;
+    if (curl_easy_perform(curl) == CURLE_OK) {
+        curl_off_t name = 0, connected = 0;
+        curl_easy_getinfo(curl, CURLINFO_NAMELOOKUP_TIME_T, &name);
+        curl_easy_getinfo(curl, CURLINFO_CONNECT_TIME_T, &connected);
+        ms = static_cast<int>((connected - name + 500) / 1000);
+    }
+    curl_easy_cleanup(curl);
+    return ms;
+}
+
 HttpResponse Http::request(const char* method, const std::string& url,
                            const std::string* body,
                            const std::vector<std::string>& headers,

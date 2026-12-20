@@ -218,7 +218,15 @@ void Engine::start_common(const std::string& title_id, QualityTier tier,
     pli_sent_ = 0;
     // Cumulative, and the HUD's bitrate window starts from zero in run_peer:
     // carrying the previous stream's total over shows one absurd first sample.
-    video_bytes_ = 0;
+    video_bytes_ = audio_bytes_ = 0;
+    decode_us_ = 0;
+    {
+        std::lock_guard<std::mutex> lock(figures_mutex_);
+        figures_ = {};
+        server_.clear();
+        bytes_before_ = 0;
+        lost_seen_ = 0;
+    }
     install_av_log_capture();
     jitter_.reset();
     next_present_counter_ = 0;  // first frame presents immediately, then paced
@@ -339,6 +347,7 @@ void Engine::end_session() {
 
 void Engine::fail(const std::string& error) {
     log("FAIL: " + error);
+    auth_.forget_streaming_credentials();  // in case it was those
     {
         // The log is fully buffered (setvbuf in start_common); a failure is
         // exactly when it must survive on the card, and the stream is dead
@@ -393,6 +402,7 @@ void Engine::on_audio(uint8_t* data, size_t size, void* user) {
     // audio never waits behind video/RTCP work on this thread.
     auto* self = static_cast<Engine*>(user);
     self->last_media_ticks_.store(SDL_GetTicks64(), std::memory_order_relaxed);
+    self->audio_bytes_.fetch_add(size, std::memory_order_relaxed);
     if (size < 12) return;
     uint8_t csrc_count = data[0] & 0x0F;
     bool has_extension = (data[0] & 0x10) != 0;
@@ -697,6 +707,13 @@ void Engine::worker() {
         } else {
             cloud_ = creds.cloud;
         }
+        {
+            std::lock_guard<std::mutex> lock(figures_mutex_);
+            server_ = home ? "" : cloud_.server;
+        }
+        if (!home)
+            log("server: " + cloud_.server + " of " +
+                std::to_string(cloud_.servers.size()));
         // Without a host every request goes out as a bare path, which curl
         // rejects as a malformed URL -- a useless error for the one thing that
         // actually went wrong: the remote-play login did not come back.
@@ -1043,6 +1060,12 @@ void Engine::rearm_for_resume() {
     // Opus state; without a resync the reorder buffer's RFC1982 gate can
     // drop the entire new stream (see AudioJitterBuffer::reset).
     audio_.resync();
+    {
+        std::lock_guard<std::mutex> lock(figures_mutex_);
+        bytes_before_ += video_bytes_ + audio_bytes_;
+        audio_bytes_ = 0;
+        figures_.ping_ms = 0;
+    }
     video_bytes_ = 0;  // HUD bitrate window restarts with the new transport
     input_rx_ = 0;      // the old transport's server input traffic proves
     input_rx_last_ = 0; // nothing about the replacement's
@@ -1537,11 +1560,32 @@ bool Engine::run_peer(GssvSession& session) {
                 prev_hud_time = now;
                 float loss_pct = static_cast<float>(fraction) * 100.0f / 255.0f;
                 link_loss = loss_pct;
+                const int buffer_ms = audio_.stats().queue_ms;
+                {
+                    int ping;
+                    {
+                        std::lock_guard<std::timed_mutex> lock(peer_mutex_);
+                        ping = peer_ ? peer_connection_get_rtt(peer_) : 0;
+                    }
+                    const uint32_t lost = jitter_.stats().dropped;
+                    std::lock_guard<std::mutex> lock(figures_mutex_);
+                    if (got_frame_)  // those before the first are not missed
+                        figures_.lost_frames +=
+                            lost >= lost_seen_ ? lost - lost_seen_ : lost;
+                    lost_seen_ = lost;
+                    figures_.ping_ms = ping;
+                    figures_.mbps = mbps;
+                    figures_.loss = loss_pct;
+                    figures_.bytes = bytes_before_ + vb + audio_bytes_;
+                    figures_.decode_ms = decode_us_ / 1000.0f;
+                    figures_.buffer_ms = buffer_ms;
+                    if (got_frame_) ++figures_.seconds;
+                }
                 link_level_ = loss_pct < 1 ? 3 : loss_pct < 3 ? 2 : loss_pct < 8 ? 1 : 0;
 #ifdef __SWITCH2__
-                gl_video_.set_net_stats(mbps, loss_pct, audio_.stats().queue_ms);
+                gl_video_.set_net_stats(mbps, loss_pct, buffer_ms);
 #else
-                dk_video_.set_net_stats(mbps, loss_pct, audio_.stats().queue_ms);
+                dk_video_.set_net_stats(mbps, loss_pct, buffer_ms);
 #endif
 #endif
             }
@@ -1713,7 +1757,8 @@ bool Engine::run_peer(GssvSession& session) {
 
         // ICE consent freshness (RFC 7675): keep the peer's consent to send us
         // media alive. A full WebRTC stack does this every ~5s; libpeer doesn't.
-        if (now - last_consent > 2000) {
+        // Every second, as its answer is also how the ping is measured.
+        if (now - last_consent > 1000) {
             last_consent = now;
             std::lock_guard<std::timed_mutex> lock(peer_mutex_);
             if (peer_) peer_connection_send_consent(peer_);
@@ -1752,7 +1797,14 @@ void Engine::decode_loop() {
             video_queue_.pop_front();
             gen = stream_gen_.load(std::memory_order_relaxed);
         }
-        if (video_.decode(unit.data(), unit.size())) {
+        const Uint64 decode_from = SDL_GetPerformanceCounter();
+        const bool decoded = video_.decode(unit.data(), unit.size());
+        if (decoded) {
+            const auto took = static_cast<uint32_t>(
+                (SDL_GetPerformanceCounter() - decode_from) * 1000000 /
+                SDL_GetPerformanceFrequency());
+            const uint32_t usual = decode_us_;
+            decode_us_ = usual ? (usual * 15 + took) / 16 : took;
             // A mid-stream reconnect re-armed while this AU was in flight:
             // the frame belongs to the dead stream. Publishing it, or letting
             // it set got_frame_, would clear resuming_ early -- unpinning
@@ -2236,6 +2288,23 @@ bool Engine::send_touch(const xcloud::TouchEvent& touch) {
             "input", input_.touch_packet(
                          touch, width, height,
                          static_cast<double>(now - stream_epoch_))))
+        return true;
+    input_.rollback_sequence();
+    input_backoff_until_ = now + 100;
+    return false;
+}
+
+bool Engine::send_mouse(const xcloud::MouseEvent& mouse) {
+    if (!peer_connected()) return true;  // nobody to tell
+    const Uint64 now = SDL_GetTicks64();
+    const Uint64 backoff = input_backoff_until_.load(std::memory_order_relaxed);
+    if (backoff && now < backoff) return false;
+    std::unique_lock<std::timed_mutex> lock(peer_mutex_, std::defer_lock);
+    if (!lock.try_lock_for(std::chrono::milliseconds(2))) return false;
+    std::lock_guard<std::mutex> input_lock(input_mutex_);
+    if (send_binary_on_channel_locked(
+            "input", input_.mouse_packet(
+                         mouse, static_cast<double>(now - stream_epoch_))))
         return true;
     input_.rollback_sequence();
     input_backoff_until_ = now + 100;

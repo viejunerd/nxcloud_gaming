@@ -56,6 +56,16 @@ with the picture, the controls, the widgets and the achievements.
 | ![Captures](docs/screenshots/captures.jpg) **Captures** of each game: clean screenshots and 30-second clips | ![Turbo and two buttons at once](docs/screenshots/buttons.jpg) **Your own buttons**, with turbo and two at once |
 | ![Continue when opening](docs/screenshots/continue.jpg) **Straight back** to where you left it | ![Weak connection](docs/screenshots/weak.jpg) **Weak connection notice**, here with the debug HUD |
 
+**Know before you wait, and while you play.** How long the queue is, on the
+game's page; which of Xbox's servers is near, and playing on the one you like;
+and the connection in figures, over the game.
+
+| | |
+| --- | --- |
+| ![Queue on the game's page](docs/screenshots/queue.jpg) **The queue, before you go in** | ![Servers](docs/screenshots/servers.jpg) **Xbox's servers**, how far each is, and the one you choose |
+| ![Connection](docs/screenshots/menu-connection.jpg) **The connection in figures**, with the last minute of ping | ![Ping and data widgets](docs/screenshots/widget-ping.jpg) **Ping and data used**, as widgets |
+| ![Guide of an achievement](docs/screenshots/menu-guide.jpg) **An achievement's guide on your phone**, in TrueAchievements | ![Mouse in games](docs/screenshots/menu-mouse.jpg) **The Joy-Con 2 as a mouse in the game** (Switch 2) |
+
 **A loading screen worth looking at.** The game's pictures and its case, the
 achievements nearest to you and the last you got, and each step of the
 connection with the time it usually takes. It wears the colours of the style in
@@ -76,8 +86,8 @@ taken to 2160p; open it to see it whole:
 
 <sub>These are drawn on a computer by the app's own code, not captured on a
 console. The catalog, covers and pictures are the Microsoft store's, and belong
-to their owners; the achievements, the captures and the time played are made up,
-and the game behind the menu and the upscaling is one of the store's
+to their owners; the achievements, the captures, the time played and the figures of the
+connection are made up, and the game behind the menu and the upscaling is one of the store's
 pictures.</sub>
 
 ## Features
@@ -113,6 +123,14 @@ pictures.</sub>
 - **Sticks** to your liking: inverted, gentler or quicker, with a deadzone.
 - **Mouse in the menus** (Switch 2): slide a Joy-Con 2 on its edge over the
   table and a pointer comes out; R or ZR click, its stick is the wheel.
+- **Mouse in games** (Switch 2, off by default, in Settings and in the menu over
+  the game): the same Joy-Con 2 looks around. *Right stick* works in any game;
+  *Mouse* (experimental) sends a real one, with ZR and R as its buttons, in the
+  games Xbox marks as playable with mouse and keyboard. Five sensitivities.
+- **The queue on the game's page**, before you go in: whether there is one, and
+  about how long.
+- **Choose the server** (Settings → *Xbox server*): the list Xbox gives your
+  account, with how far each one is. Left on *Automatic*, Xbox chooses.
 - **1440p streaming** (Switch 2), for the games Xbox gives it in with Game Pass
   Ultimate; the rest come in 1080p.
 - **The wait, estimated**, when Xbox has a queue, and a **weak connection
@@ -121,14 +139,21 @@ pictures.</sub>
   over the game): AMD FSR 1 to 1080p, 1440p or 2160p, sharpened by *Sharpness*.
   Its *Textured* style keeps the grain of wood, stone and cloth.
   It is for a 1440p or 4K TV; the handheld screen is 1080p.
-- **Menu over the game** (**ZL + ZR + down**) in five sections: the game, its
-  picture and sound, the controls, the widgets and the achievements.
+- **Menu over the game** (**ZL + ZR + down**) in six sections: the game, its
+  picture and sound, the controls, the widgets, the achievements and the
+  connection.
+- **The connection in figures**: server, ping with its last minute, speed, lost
+  packets and frames, decoding time and the data used, in all and per hour.
+- **Guides of the achievements**: a code to scan with the phone opens the one
+  chosen in [TrueAchievements](https://www.trueachievements.com), from the
+  game's page or while you play.
 - **Shortcuts wheel** (hold **ZL + ZR + right**, or any button you give it):
   panel, screenshot, last 30 seconds, volume, menu, Xbox button and leaving.
 - **Panel**: the game a little smaller, with your achievements, the clock, the
   battery, the time played and the connection around it.
 - **Widgets** over the game, each on its own, all off by default: clock,
-  battery, time played and connection, in the corner and strength you like.
+  battery, time played, connection with its ping and data used, in the corner and
+  strength you like.
 - **One achievement pinned** over the game, with how far along it is, and a
   **notice** when you unlock one. Xbox is asked once a minute.
 - **Clean screenshots**, without menus, at the size the video comes in, and the
@@ -194,11 +219,12 @@ pictures.</sub>
 | Library | Left stick / d-pad move (hold to scroll) · **A** open · **X** favorite · **Y** search · **L** / **R** tabs · **-** sort & filter · **left stick press** random game · **ZR** refresh · **ZL** settings · **+** exit |
 | Styles | Press the **right stick** for the next style · right stick turns the selected case · touch works everywhere |
 | Game page | D-pad buttons and screenshots · **A** select · **X** favorite · **Y** full description · **R** achievements · **L** captures · **-** its settings · **B** back |
+| Achievements | D-pad move · **A** its guide on your phone · **B** back |
 | Sort & filter | D-pad move · **A** pick · **X** clear filters · **B** back |
 | Settings | Style, colours & fonts, language, stream quality, button layout and the rest · **◀ ▶** change · **A** open |
-| Mouse (Switch 2) | A Joy-Con 2 on its edge: **R** / **ZR** click (**L** / **ZL** on the left one) · its stick scrolls · any other button puts the pointer away |
+| Mouse (Switch 2) | A Joy-Con 2 on its edge: **R** / **ZR** click (**L** / **ZL** on the left one) · its stick scrolls · any other button puts the pointer away. In a game, with *Mouse in games* on, it looks around |
 | In stream | Xbox controls mapped from the Switch pad · hold **-** + **+** to quit · **ZL + ZR + down** menu · hold **ZL + ZR + right** shortcuts wheel · **ZL + ZR + up** controller recovery · **ZL + ZR + -** debug HUD |
-| Menu over the game | **L** / **R** section · d-pad up and down choose · **◀ ▶** change · **A** do it, or pin an achievement · **B** back to the game · touch works too |
+| Menu over the game | **L** / **R** section · d-pad up and down choose · **◀ ▶** change · **A** do it, or pin an achievement · **X** its guide · **B** back to the game · touch works too |
 | Shortcuts wheel | Right stick points · let go to do it · let go in the middle for nothing |
 | Change buttons | **◀ ▶** change · **A** turbo · **ZL** / **ZR** second button · **X** as it was · **Y** all as they were · **B** back |
 
@@ -291,6 +317,8 @@ vendor/              single-file libraries and QuickJS-ng
 - **Nintendo Switch 2 port:** **David Kalil Braga** ([@davidkalil10](https://github.com/davidkalil10)) — Switch 2 `libounce` (`GSV1`/`viddec`) hardware H.264 decoder, `OunceVK` OpenGL ES 3.0 renderer, `Makefile.switch2`, dependency builder and CI verification.
 - **Switch 2 toolchain & libraries:** [ounce-devkit](https://github.com/ouncebrew/ounce-devkit), [libounce](https://github.com/ouncebrew/libounce), [OunceVK](https://github.com/ouncebrew/ouncevk), and [kaiHEN](https://github.com/ouncebrew/kaihen).
 
+- **Guides of the achievements:** they are [TrueAchievements](https://www.trueachievements.com)', a site of its own with no relation to this project; the app only shows the code of their address.
+- **Protocol reference:** [Better xCloud](https://github.com/redphx/better-xcloud) and [xbox-xcloud-player](https://github.com/unknownskl/xbox-xcloud-player), for the mouse, the servers and the queue.
 - **Library styles:** [nx2-flow](https://github.com/Olmectron/nx2-flow) by **Olmectron** — the styles, their engine and pixel font (GPL-2.0-or-later; used here under the GPL's version 3).
 
 NXCloud Gaming builds on these open-source projects:

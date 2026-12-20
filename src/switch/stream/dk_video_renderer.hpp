@@ -66,6 +66,7 @@ public:
 
     // The figures for the debug HUD, in a few lines. Render thread.
     std::string stats_text() const;
+    float fps() const { return fps_; }
 
     // Live network stats for the HUD, fed once per second from the streaming
     // worker thread (stored atomically; read on the render thread).

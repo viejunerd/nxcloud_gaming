@@ -42,7 +42,7 @@ PicturePtr blurred(const Picture& picture);
 enum class Icon : char {
     None = 0, Clock, Battery, Charging, Timer, Signal, Gamepad, Picture, Camera,
     Film, Trophy, Volume, Panel, Sliders, Guide, Exit, Pin, Bolt, Gallery, Menu,
-    Wheel, Back, Person, Widgets, Louder, Quieter
+    Wheel, Back, Person, Widgets, Louder, Quieter, Mouse, Data
 };
 
 struct Item {

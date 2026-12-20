@@ -20,6 +20,12 @@ public:
     Frame update(Uint32 now);
     void event(const SDL_Event& event);
 
+    // Over a game, instead of update(): what it moved since the last call. False
+    // while it is not being used, nor has been for a little; `busy` says that it
+    // still is, though it does not move.
+    bool slide(int& dx, int& dy, bool busy, Uint32 now);
+    bool left_hand() const;  // the Joy-Con being used is the left one
+
     bool shown() const { return shown_; }
     int x() const { return x_; }  // in 1920x1080
     int y() const { return y_; }
@@ -32,6 +38,7 @@ public:
 
 private:
     void move(int dx, int dy, int x, int y, Uint32 now);
+    bool read();  // the console's: there is something new in it
 
     bool tried_ = false, ready_ = false, shown_ = false;
     int x_ = 960, y_ = 540;
@@ -40,6 +47,10 @@ private:
     Uint32 used_ = 0;  // last moved, pressed or turned
     Uint32 wheel_last_ = 0, wheel_next_ = 0;
     Frame frame_;  // what SDL's events add up to
+    int slid_x_ = 0, slid_y_ = 0;  // those of a computer, for slide()
+    int slide_travel_ = 0;
+    Uint32 slide_from_ = 0, slide_last_ = 0;
+    bool sliding_ = false;
 };
 
 }  // namespace gnx

@@ -56,6 +56,7 @@ public:
 
     // The figures for the debug HUD, in a few lines. Render thread.
     std::string stats_text() const;
+    float fps() const { return fps_; }
 
     void set_net_stats(float mbps, float loss_pct, int buffer_ms) {
         net_mbps_.store(mbps, std::memory_order_relaxed);

@@ -40,12 +40,14 @@
 #include "../core/catalog.hpp"
 #include "../core/data_dir.hpp"
 #include "../core/i18n.hpp"
+#include "../core/mouse_aim.hpp"
 #include "../core/pad_map.hpp"
 #include "../core/picture_look.hpp"
 #include "../core/play_log.hpp"
 #include "../core/update_check.hpp"
 #include "../core/xcloud_protocol.hpp"
 #include "captures.hpp"
+#include "cloud_info.hpp"
 #include "covers.hpp"
 #include "gfx.hpp"
 #include "loading.hpp"
@@ -223,7 +225,7 @@ enum JoyButton {
 
 enum class Scene {
     Splash, SignIn, LoadingLibrary, Library, Filters, Detail, SourcePicker,
-    Settings, Buttons, Accounts, Styles, Look, Stream, Fatal
+    Settings, Buttons, Accounts, Servers, Styles, Look, Stream, Fatal
 };
 
 enum class LibraryTab { All, Browse, Favorites, History, Consoles };
@@ -325,6 +327,9 @@ struct Settings {
     int gyro = 0;          // aiming by moving: index into kGyroLabels
     int gyro_speed = 2;    // index into kGyroSpeedLabels/Values
     int gyro_invert = 0;   // index into kInvertLabels
+    int mouse = 0;         // the Joy-Con 2 as one in games: kMouseLabels
+    int mouse_speed = 2;   // index into kGyroSpeedLabels, kMouseSpeedValues
+    std::string server;    // Xbox's, by its name; "": the one it chooses
     int upscale_style = 0;  // index into kUpscaleStyleLabels (Switch 2)
     bool link_notice = true;  // say when the connection is poor
     bool pointer = true;      // the Joy-Con 2 as a mouse in the menus
@@ -333,7 +338,7 @@ struct Settings {
     bool panel = false;        // the game smaller, with things around it
     // Small things over the game, each on its own
     bool show_clock = false, show_battery = false, show_time = false;
-    bool show_link = false, show_pinned = true;
+    bool show_link = false, show_data = false, show_pinned = true;
     int widget_corner = 0;     // index into kCornerLabels
     int widget_strength = 1;   // index into kStrengthLabels
     bool won_notice = true;    // say when an achievement is unlocked
@@ -355,6 +360,7 @@ constexpr int kInvertModes = 4;
 constexpr int kCurves = 5;
 constexpr int kGyroModes = 3;
 constexpr int kGyroSpeeds = 5;
+constexpr int kMouseModes = 3;
 constexpr int kVisions = 4;
 constexpr int kCorners = 4;
 constexpr int kStrengths = 3;
@@ -498,6 +504,10 @@ struct StreamMenu {
     bool following = false;  // its achievements are being watched
     float panel = 0;         // from 0, the whole screen, to 1
     Uint32 panel_at = 0;
+    std::vector<int> pings;  // of the last minute
+    int pings_at = 0;        // the second of the last one
+    std::string xbox_id;     // the game's number, once it is known
+    CodeView code;           // open over the menu
     gfx::Palette style;      // the app's, as it was before the game
 };
 
@@ -595,6 +605,10 @@ struct App {
     Settings play_settings;     // the ones the game on screen was started with
     bool play_handheld = false;  // the screen they are for
     int accounts_cursor = 0;  // Scene::Accounts: row in the account picker
+    std::unique_ptr<CloudInfo> cloud;
+    std::vector<CloudInfo::Server> servers;  // Scene::Servers
+    CloudInfo::State servers_state = CloudInfo::State::None;
+    int servers_cursor = 0;  // 0: the automatic one
     float spin = 0;             // right stick: the selected case turned by hand
     bool remove_armed = false;  // account picker: first X arms, second removes
     Scene settings_return = Scene::Library;  // scene to go back to from Settings
@@ -609,7 +623,10 @@ struct App {
     std::string random_id;          // the last one that was
     std::unique_ptr<StorePages> store_pages;
     StorePages::State page_state = StorePages::State::None;
-    int achievements_first = 0;     // first one on screen
+    int achievement_cursor = 0;
+    bool page_code = false;         // its guide's code is open
+    CloudInfo::State queue_state = CloudInfo::State::None;  // of the page's game
+    int queue_seconds = 0;
     std::shared_ptr<const AchievementList> achievements;  // may be null
     const StorePage* page_lines_of = nullptr;  // the two below are its text
     std::vector<std::string> page_start, page_text;
@@ -649,6 +666,7 @@ std::vector<std::pair<const char*, bool*>> toggles(Settings& set) {
     return {{"swap_sticks", &set.swap_sticks}, {"panel", &set.panel},
             {"show_clock", &set.show_clock},   {"show_battery", &set.show_battery},
             {"show_time", &set.show_time},     {"show_link", &set.show_link},
+            {"show_data", &set.show_data},
             {"show_pinned", &set.show_pinned}, {"won_notice", &set.won_notice},
             {"clips", &set.clips},             {"quick_start", &set.quick_start},
             {"tips", &set.tips}};
@@ -691,6 +709,9 @@ Settings settings_from(const json& data, Settings settings) {
     choice("gyro", settings.gyro, kGyroModes);
     choice("gyro_speed", settings.gyro_speed, kGyroSpeeds);
     choice("gyro_invert", settings.gyro_invert, kInvertModes);
+    choice("mouse", settings.mouse, kMouseModes);
+    choice("mouse_speed", settings.mouse_speed, kGyroSpeeds);
+    settings.server = data.value("server", settings.server);
     choice("upscale_style", settings.upscale_style, 2);
     settings.link_notice = data.value("link_notice", settings.link_notice);
     settings.pointer = data.value("pointer", settings.pointer);
@@ -743,6 +764,9 @@ json settings_json(const Settings& settings) {
                 {"gyro", settings.gyro},
                 {"gyro_speed", settings.gyro_speed},
                 {"gyro_invert", settings.gyro_invert},
+                {"mouse", settings.mouse},
+                {"mouse_speed", settings.mouse_speed},
+                {"server", settings.server},
                 {"upscale_style", settings.upscale_style},
                 {"link_notice", settings.link_notice},
                 {"pointer", settings.pointer},
@@ -1016,6 +1040,7 @@ void save_games_cache(const std::vector<Game>& games, std::int64_t fetched) {
                       {"adsGranted", game.ad_granted},
                       {"adsPlayable", game.ad_playable},
                       {"maxSession", game.max_session_secs}};
+        if (game.playable()) entry["xboxId"] = game.xbox_title_id;
         // Only playable titles have these; leaving them out of the other
         // ~2000 keeps the file from doubling in size for nothing.
         if (!game.tags.empty()) {
@@ -1060,6 +1085,7 @@ std::vector<Game> load_games_cache(std::int64_t* fetched) {
         game.ad_granted = entry.value("adsGranted", false);
         game.ad_playable = entry.value("adsPlayable", false);
         game.max_session_secs = entry.value("maxSession", 0);
+        game.xbox_title_id = entry.value("xboxId", "");
         game.added = entry.value("added", "");
         game.leaving = entry.value("leaving", "");
         game.released = entry.value("released", "");
@@ -1431,7 +1457,10 @@ void switch_account(App& app, const std::string& id) {
     g_active_account = id;
     make_account_dir(id);
     save_accounts();
+    app.abort_http = true;  // nobody is to keep the sign-in waiting
     app.auth->set_token_store(user_path("tokens.json"));
+    app.abort_http = false;
+    app.cloud->forget();
     app.games.clear();
     app.visible.clear();
     app.consoles.clear();
@@ -2007,6 +2036,12 @@ const char* kGyroSpeedLabels[kGyroSpeeds] = {"Very low", "Low", "Medium",
 // The turn, in degrees a second, that is the stick all the way.
 const float kGyroSpeedValues[kGyroSpeeds] = {360.0f, 240.0f, 160.0f, 110.0f,
                                              70.0f};
+const char* kMouseLabels[kMouseModes] = {"Off", "Right stick", "Mouse"};
+// What it has to move in a second, in the console's units, to be the stick all
+// the way; and how much of it goes to the game when it is a mouse.
+const float kMouseSpeedValues[kGyroSpeeds] = {4200.0f, 3000.0f, 2100.0f,
+                                              1500.0f, 1000.0f};
+const float kMouseScaleValues[kGyroSpeeds] = {0.5f, 0.75f, 1.0f, 1.5f, 2.25f};
 const char* kPadLabels[kPadButtons] = {
     "A", "B", "X", "Y", "L3", "R3", "L", "R", "ZL", "ZR", "+", "-",
     "D-pad left", "D-pad up", "D-pad right", "D-pad down"};
@@ -2068,13 +2103,16 @@ void launch_stream(App& app, bool home) {
     app.touches.clear();
     app.finger_in_game = false;
     app.loading.start();
+    app.queue_state = CloudInfo::State::None;
     app.load_shown = app.load_timed = true;
     // What the loading screen shows of the game.
     app.achievements = nullptr;
     app.store_pages->open(app.launch_game.product_id,
                           kUiLanguageLocales[ui_language()],
-                          app.auth->xbox_live_token());
+                          app.auth->xbox_live_token(),
+                          app.launch_game.xbox_title_id);
     cancel_refresh(app);
+    app.cloud->rest();
 #ifdef GNX_NATIVE_STREAM
     QualityTier tier = static_cast<QualityTier>(app.play_settings.quality);
     const char* locale = kLanguageCodes[app.play_settings.language];
@@ -3057,8 +3095,10 @@ void open_page(App& app, int game_index, bool random) {
     Game& game = app.games[game_index];
     app.captures = list_captures(game.title_id);
     app.achievements = nullptr;
+    app.page_code = false;
+    app.queue_state = CloudInfo::State::None;
     app.store_pages->open(game.product_id, kUiLanguageLocales[ui_language()],
-                          app.auth->xbox_live_token());
+                          app.auth->xbox_live_token(), game.xbox_title_id);
     if (game.fresh) {  // seen: no longer new
         game.fresh = false;
         app.news.fresh.erase(game.product_id);
@@ -3164,6 +3204,29 @@ std::string achievements_line(const App& app) {
                                : "");
 }
 
+// An achievement's guide, for the phone: over what there is.
+void draw_code(App& app, const std::string& name, const std::string& url) {
+    app.hint_hits.clear();
+    app.gfx.fill({0, 0, gfx::kWidth, gfx::kHeight}, {0, 0, 0, 170});
+    constexpr int kSide = 460, kW = 1000, kH = 780;
+    const SDL_Rect card = {(gfx::kWidth - kW) / 2, 120, kW, kH};
+    app.gfx.fill(card, {gfx::kBg.r, gfx::kBg.g, gfx::kBg.b, 255});
+    app.gfx.fill(card, gfx::kSurface);
+    app.gfx.frame(card, gfx::kFocus, 4);
+    const int middle = gfx::kWidth / 2;
+    app.gfx.text_centered(tr("Its guide in TrueAchievements"), middle,
+                          card.y + 34, gfx::FontSize::Body, gfx::kText);
+    app.gfx.text_centered(fit_text(app, name, gfx::FontSize::Note, kW - 80),
+                          middle, card.y + 94, gfx::FontSize::Note,
+                          gfx::kFocus);
+    draw_qr(app.gfx, url, {middle - kSide / 2, card.y + 156, kSide, kSide});
+    app.gfx.text_centered(tr("Scan it with your phone's camera"), middle,
+                          card.y + 640, gfx::FontSize::Note, gfx::kTextDim);
+    app.gfx.text_centered(tr("It opens on trueachievements.com"), middle,
+                          card.y + 690, gfx::FontSize::Small, gfx::kFaint);
+    draw_hints(app, {{"B", "Close"}});
+}
+
 // The game's achievements on their own screen: the player's first.
 void draw_achievements(App& app, const std::string& title) {
     app.gfx.text(fit_text(app, title, gfx::FontSize::Title,
@@ -3173,16 +3236,19 @@ void draw_achievements(App& app, const std::string& title) {
                  gfx::kFocus);
     const std::vector<Achievement>& all = app.achievements->all;
     const int count = static_cast<int>(all.size());
-    const int first = std::clamp(app.achievements_first, 0,
+    const int at = std::clamp(app.achievement_cursor, 0, std::max(0, count - 1));
+    const int first = std::clamp(at - kAchievementsShown / 2, 0,
                                  std::max(0, count - kAchievementsShown));
     constexpr int kPitch = 98;
     for (int i = first; i < std::min(count, first + kAchievementsShown); ++i) {
         const Achievement& one = all[i];
         const SDL_Rect row = {kGridX, 170 + (i - first) * kPitch,
                               gfx::kWidth - 2 * kGridX, kPitch - 10};
-        app.gfx.fill(row, gfx::kSurface);
+        app.gfx.fill(row, i == at ? gfx::kSurfaceHi : gfx::kSurface);
         app.gfx.fill({row.x, row.y, 8, row.h},
                      one.unlocked ? gfx::kFocus : gfx::kChip);
+        if (i == at) app.gfx.frame(row, gfx::kFocus, 4);
+        app.page_hits.push_back({row, false, i});
         std::string state =
             one.unlocked      ? (one.date.empty() ? tr("Unlocked")
                                                   : pretty_date(one.date))
@@ -3217,10 +3283,21 @@ void draw_achievements(App& app, const std::string& title) {
                       bar.y + (bar.h - h) * first / (count - kAchievementsShown),
                       bar.w, h},
                      gfx::kAccent);
-        draw_hints(app, {{"▲ ▼", "Scroll"}, {"B", "Back"}});
-    } else {
-        draw_hints(app, {{"B", "Back"}});
     }
+    std::vector<Hint> hints = {{"B", "Back"}};
+    const StorePage* page = store_page(app, *page_game(app));
+    if (page && count > 0 && !guide_url(page->xbox_title_id, "").empty()) {
+        hints.insert(hints.begin(), {"A", "Guide on your phone", true});
+        if (app.page_code) {
+            const Achievement& one = all[at];
+            return draw_code(app,
+                             one.secret && !one.unlocked
+                                 ? std::string(tr("Secret achievement"))
+                                 : one.name,
+                             guide_url(page->xbox_title_id, one.id));
+        }
+    }
+    draw_hints(app, hints);
 }
 
 // A capture of the game whose page is open: small, or as it was saved.
@@ -3474,6 +3551,33 @@ void draw_detail(App& app) {
                                        : gfx::kText);
     }
 
+    // How long it would take to get in, while there is time to think of it.
+    int note_x = rx;
+    if (game.playable() && (app.consoles.empty() || app.settings.source != 2)) {
+        std::string queue;
+        gfx::Color color = gfx::kFaint;
+        switch (app.queue_state) {
+            case CloudInfo::State::None: break;
+            case CloudInfo::State::Asking: queue = tr("Queue: asking..."); break;
+            case CloudInfo::State::Failed: break;
+            case CloudInfo::State::Known: {
+                const int minutes = (app.queue_seconds + 59) / 60;
+                queue = app.queue_seconds <= 0
+                            ? std::string(tr("No queue now"))
+                            : trf("Queue now: about {} min",
+                                  std::to_string(minutes));
+                color = minutes <= 2    ? gfx::kFocus
+                        : minutes <= 15 ? gfx::kWarn
+                                        : gfx::kError;
+                break;
+            }
+        }
+        if (!queue.empty()) {
+            app.gfx.text(queue, note_x, kButtonsY + kButtonH + 16,
+                         gfx::FontSize::Small, color);
+            note_x += app.gfx.text_width(queue + "  ·  ", gfx::FontSize::Small);
+        }
+    }
     std::string note;
     if (game.needs_ad_offering())
         note = tr("Streams free with ads");
@@ -3488,7 +3592,9 @@ void draw_detail(App& app) {
     if (game.needs_ad_offering() && game.max_session_secs > 0)
         note += " · " + trf("sessions end after {} minutes",
                             std::to_string(game.max_session_secs / 60));
-    app.gfx.text(fit_text(app, note, gfx::FontSize::Small, kPageW), rx,
+    app.gfx.text(fit_text(app, note, gfx::FontSize::Small,
+                          rx + kPageW - note_x),
+                 note_x,
                  kButtonsY + kButtonH + 16, gfx::FontSize::Small, gfx::kFaint);
 
     // Screenshots: three on screen, following the cursor.
@@ -3624,6 +3730,137 @@ void draw_source_picker(App& app) {
 
 // Account picker: the known accounts plus an "Add account" row. Reached from
 // Settings; A switches to the highlighted account, B goes back.
+// "Amsterdam", or Xbox's name for one this app does not know.
+std::string server_name(const std::string& name) {
+    const ServerPlace place = server_place(name);
+    return *place.place ? place.place : name;
+}
+
+// Scene::Servers: the automatic one, and all there are with how far they are.
+constexpr int kServersShown = 8;
+
+void open_servers(App& app) {
+    app.servers.clear();
+    app.servers_cursor = 0;
+    app.servers_state = CloudInfo::State::None;
+    app.cloud->ask_servers();
+    app.scene = Scene::Servers;
+}
+
+void use_server(App& app, const std::string& name) {
+    cancel_refresh(app);  // it is with the other one
+    app.settings.server = name;
+    save_settings(app.settings);
+    app.auth->set_server(name);
+    app.cloud->forget();
+}
+
+void draw_servers(App& app) {
+    using State = CloudInfo::State;
+    app.gfx.text(tr("Xbox server"), kMargin, 48, gfx::FontSize::Title,
+                 gfx::kText);
+    const int count = 1 + static_cast<int>(app.servers.size());
+    const std::string& chosen = app.settings.server;
+    int best = -1;  // the nearest one, once all have answered or not
+    bool measured = !app.servers.empty();
+    for (const CloudInfo::Server& one : app.servers) {
+        measured = measured && one.ms != CloudInfo::kNotYet;
+        if (one.ms >= 0 && (best < 0 || one.ms < best)) best = one.ms;
+    }
+    const int first = std::clamp(app.servers_cursor - kServersShown / 2, 0,
+                                 std::max(0, count - kServersShown));
+    constexpr int kPitch = 84;
+    for (int i = first; i < std::min(count, first + kServersShown); ++i) {
+        const SDL_Rect row = {120, 150 + (i - first) * kPitch,
+                              gfx::kWidth - 240, kPitch - 10};
+        const bool focused = i == app.servers_cursor;
+        app.row_hits.push_back({row, i});
+        app.gfx.fill(row, focused ? gfx::kSurfaceHi : gfx::kSurface);
+        if (focused) {
+            app.gfx.fill({row.x, row.y, 10, row.h}, gfx::kFocus);
+            app.gfx.frame(row, gfx::kFocus, 4);
+        }
+        std::string title = tr("Automatic"), about = tr("The one Xbox chooses");
+        bool in_use = chosen.empty();
+        int ms = CloudInfo::kNotYet;
+        if (i > 0) {
+            const CloudInfo::Server& one = app.servers[i - 1];
+            const ServerPlace place = server_place(one.server.name);
+            title = server_name(one.server.name);
+            about = tr(place.country);
+            if (one.server.automatic)
+                about += (about.empty() ? "" : "  ·  ") +
+                         std::string(tr("Xbox's choice"));
+            in_use = one.server.name == chosen;
+            ms = one.ms;
+        } else {
+            for (const CloudInfo::Server& one : app.servers)
+                if (one.server.automatic) {
+                    about = server_name(one.server.name);
+                    ms = one.ms;
+                }
+        }
+        if (in_use)
+            app.gfx.fill({row.x + 38, row.y + row.h / 2 - 10, 20, 20},
+                         gfx::kAccent);
+        app.gfx.text(title, row.x + 84, row.y + 14, gfx::FontSize::Body,
+                     gfx::kText);
+        app.gfx.text(about, row.x + 620, row.y + 20, gfx::FontSize::Note,
+                     gfx::kTextDim);
+        const std::string value =
+            ms >= 0                        ? std::to_string(ms) + " ms"
+            : ms == CloudInfo::kNoAnswer   ? tr("No answer")
+            : i > 0 || !app.servers.empty() ? "…"
+                                            : "";
+        const int level = ms < 0 ? 0 : ping_level(ms);
+        const gfx::Color color = ms < 0        ? gfx::kFaint
+                                 : level >= 3  ? gfx::kFocus
+                                 : level == 2  ? gfx::kText
+                                 : level == 1  ? gfx::kWarn
+                                               : gfx::kError;
+        const int right = row.x + row.w - 44;
+        app.gfx.text(value,
+                     right - app.gfx.text_width(value, gfx::FontSize::Body),
+                     row.y + 14, gfx::FontSize::Body, color);
+        if (i > 0 && measured && ms == best && ms >= 0) {
+            const std::string near = tr("The nearest");
+            app.gfx.text(near,
+                         right - 170 -
+                             app.gfx.text_width(near, gfx::FontSize::Small),
+                         row.y + 22, gfx::FontSize::Small, gfx::kFocus);
+        }
+    }
+    if (first > 0)
+        app.gfx.text_centered("· · ·", gfx::kWidth / 2, 118,
+                              gfx::FontSize::Small, gfx::kFaint);
+    if (first + kServersShown < count)
+        app.gfx.text_centered("· · ·", gfx::kWidth / 2,
+                              150 + kServersShown * kPitch - 16,
+                              gfx::FontSize::Small, gfx::kFaint);
+    const int below = 150 + std::min(count, kServersShown) * kPitch + 40;
+    if (app.servers.empty() && app.servers_state == State::Asking) {
+        app.gfx.spinner(gfx::kWidth / 2, below + 60, SDL_GetTicks());
+        app.gfx.text_centered(tr("Asking Xbox for its servers..."),
+                              gfx::kWidth / 2, below + 110, gfx::FontSize::Note,
+                              gfx::kTextDim);
+    } else if (app.servers.empty() && app.servers_state == State::Failed) {
+        app.gfx.text_centered(tr("Xbox has not told its servers"),
+                              gfx::kWidth / 2, below + 60, gfx::FontSize::Note,
+                              gfx::kTextDim);
+    }
+    const SDL_Rect note = {120, 836, gfx::kWidth - 240, 104};
+    app.gfx.fill(note, gfx::kBar);
+    app.gfx.frame(note, gfx::kChip, 2);
+    app.gfx.fill({note.x + 28, note.y + 24, 8, 56}, gfx::kAccent);
+    app.gfx.text(tr("The nearest is the one that answers soonest. Another can have "
+                    "less of a queue,"),
+                 note.x + 64, note.y + 14, gfx::FontSize::Note, gfx::kTextDim);
+    app.gfx.text(tr("or be the one near your friends. It is used from the next game "
+                    "on."),
+                 note.x + 64, note.y + 52, gfx::FontSize::Note, gfx::kTextDim);
+    draw_hints(app, {{"A", "Choose", true}, {"X", "Measure again"}, {"B", "Back"}});
+}
+
 void draw_accounts(App& app) {
     app.gfx.text(tr("Accounts"), kMargin, 48, gfx::FontSize::Title, gfx::kText);
 
@@ -3684,7 +3921,7 @@ void draw_accounts(App& app) {
 enum class SettingId {
     Style, Look, UiLanguage, Pointer, QuickStart, Split, Quality, Profile,
     Mapping, Buttons, SwapSticks, InvertLeft, InvertRight, Curve, Deadzone, Gyro, GyroSpeed, GyroInvert,
-    Vibration, Region, Language, Volume, Pacing, Upscale, UpscaleStyle,
+    Mouse, MouseSpeed, Vibration, Server, Region, Language, Volume, Pacing, Upscale, UpscaleStyle,
     Sharpness, Brightness, Contrast, Saturation, Vision, LinkNotice, Nexus, Players, Touch, Source, DebugHud, Accounts,
     SignOut
 };
@@ -3721,6 +3958,8 @@ const char* game_setting_key(SettingId id) {
         case SettingId::Gyro: return "gyro";
         case SettingId::GyroSpeed: return "gyro_speed";
         case SettingId::GyroInvert: return "gyro_invert";
+        case SettingId::Mouse: return "mouse";
+        case SettingId::MouseSpeed: return "mouse_speed";
         case SettingId::UpscaleStyle: return "upscale_style";
         case SettingId::SwapSticks: return "swap_sticks";
         case SettingId::Brightness: return "brightness";
@@ -3853,9 +4092,24 @@ std::vector<SettingRow> setting_rows(const App& app) {
          "with the sensitivity the game has for its right stick."},
         {SettingId::GyroInvert, "Invert motion", tr(kInvertLabels[set.gyro_invert]),
          "If the view goes the other way from the controller.", ""},
+        {SettingId::Mouse, "Mouse in games", tr(kMouseLabels[set.mouse]),
+         set.mouse == 2
+             ? "Only in games marked as playable with a mouse: ZR and R are its"
+             : "Slide a Joy-Con 2 on its edge over the table to look around.",
+         set.mouse == 2
+             ? "buttons. In the rest it moves the right stick."
+             : "While it moves, aiming by moving the controller waits."},
+        {SettingId::MouseSpeed, "Mouse sensitivity",
+         tr(kGyroSpeedLabels[set.mouse_speed]),
+         "How far the view goes for what the mouse moves. It adds up with the",
+         "sensitivity the game has for its right stick."},
         {SettingId::Vibration, "Vibration", tr(kVibrationLabels[set.vibration]),
          "Rumble intensity for the game's vibration effects.",
          "High still leaves headroom to avoid the HD-rumble hum."},
+        {SettingId::Server, "Xbox server",
+         set.server.empty() ? tr("Automatic") : server_name(set.server),
+         "Where your games run. Xbox chooses one for you; here you can see how",
+         "far each of them is, and choose another.", true},
         {SettingId::Region, "Region bypass", tr(kRegionLabels[set.region]),
          "Region bypass spoofs your location to Xbox to reach",
          "xCloud from an unsupported country. Use at your own risk."},
@@ -3915,6 +4169,8 @@ std::vector<SettingRow> setting_rows(const App& app) {
                 return !kCanUpscale || set.upscale == 0;
             case SettingId::GyroSpeed:
             case SettingId::GyroInvert: return set.gyro == 0;
+            case SettingId::Mouse: return !kHasPointer;
+            case SettingId::MouseSpeed: return !kHasPointer || set.mouse == 0;
             default: return false;
         }
     };
@@ -5043,9 +5299,10 @@ Input poll_input(SDL_Joystick*& joystick, Pointer& pointer) {
 // still open the next time, to be updated at least. A file says that the mouse
 // was being started; found there later, the mouse is turned off in Settings.
 bool pointer_safe(App& app) {
-    static enum { Untried, Starting, Fine } state = Untried;
+    static enum { Untried, Starting, Fine, Broken } state = Untried;
     static Uint32 since = 0;
     if (state == Fine) return true;
+    if (state == Broken) return false;
     const std::string mark = data_path("pointer-starting");
     if (state == Untried) {
         // Not before the library is there: it takes nothing from getting in.
@@ -5055,7 +5312,14 @@ bool pointer_safe(App& app) {
         if (std::ifstream(mark)) {
             std::remove(mark.c_str());
             app.settings.pointer = false;
+            app.settings.mouse = 0;
             save_settings(app.settings);
+            std::vector<std::string> own;
+            for (const auto& game : app.game_settings.items())
+                if (game.value().contains("mouse")) own.push_back(game.key());
+            for (const std::string& game : own)
+                change_game_setting(app, game, "mouse", nullptr);
+            state = Broken;
             return false;
         }
         std::ofstream(mark) << "1";
@@ -5201,6 +5465,30 @@ void press_page_button(App& app, const Game& game) {
     }
 }
 
+void update_servers(App& app, Input input, SDL_Joystick* joystick) {
+    repeat_held(app, joystick, input);
+    const bool had = !app.servers.empty();
+    app.servers_state = app.cloud->servers(app.servers);
+    const int count = 1 + static_cast<int>(app.servers.size());
+    if (!had && !app.settings.server.empty())  // on the one in use
+        for (int i = 1; i < count; ++i)
+            if (app.servers[i - 1].server.name == app.settings.server)
+                app.servers_cursor = i;
+    int& at = app.servers_cursor;
+    int step;
+    if (tap_row(app, input, at, step)) input.a = true;
+    at += input.down - input.up + input.swipe_rows * 4;
+    at = std::clamp(at, 0, count - 1);
+    if (input.x) app.cloud->ask_servers();
+    if (input.a)
+        use_server(app, at == 0 ? std::string()
+                                   : app.servers[at - 1].server.name);
+    if (input.a || input.b) {
+        app.cloud->rest();
+        app.scene = Scene::Settings;
+    }
+}
+
 // The same for the captures, all of them or the one being seen.
 void update_captures(App& app, const Input& input) {
     int& at = app.capture_cursor;
@@ -5259,6 +5547,10 @@ void update_detail(App& app, Input input, SDL_Joystick* joystick) {
     }
     const StorePage* page = store_page(app, *game);
     const int shots = page ? static_cast<int>(page->screenshots.size()) : 0;
+    // After the page itself: the console has few TLS sessions.
+    if (game->playable() && !app.store_pages->busy())
+        app.queue_state = app.cloud->queue(
+            game->title_id, game->needs_ad_offering(), app.queue_seconds);
 
     app.achievements = app.store_pages->achievements(
         game->product_id, kUiLanguageLocales[ui_language()]);
@@ -5273,12 +5565,28 @@ void update_detail(App& app, Input input, SDL_Joystick* joystick) {
         const int count = app.achievements
                               ? static_cast<int>(app.achievements->all.size())
                               : 0;
-        app.achievements_first = std::clamp(
-            app.achievements_first + input.down - input.up +
-                input.swipe_rows * 4 +
-                (input.r - input.l) * (kAchievementsShown - 1),
-            0, std::max(0, count - kAchievementsShown));
-        if (input.b || input.a || count == 0) app.page_view = PageView::Page;
+        if (app.page_code) {
+            if (input.a || input.b || input.x || input.touch || count == 0)
+                app.page_code = false;
+            return;
+        }
+        int& at = app.achievement_cursor;
+        const int was = at;
+        if (input.touch)
+            for (const App::PageHit& hit : app.page_hits) {
+                const SDL_Point finger = {input.touch_x, input.touch_y};
+                if (!SDL_PointInRect(&finger, &hit.rect)) continue;
+                at = hit.index;
+                // With a finger, the first tap only goes to it.
+                if (at == was || input.pointer) input.a = true;
+            }
+        at = std::clamp(at + input.down - input.up + input.swipe_rows * 4 +
+                            (input.r - input.l) * (kAchievementsShown - 1),
+                        0, std::max(0, count - 1));
+        if (input.b || count == 0) app.page_view = PageView::Page;
+        else if ((input.a || input.x) && page &&
+                 !guide_url(page->xbox_title_id, "").empty())
+            app.page_code = true;
         return;
     }
     if (app.page_view == PageView::Captures ||
@@ -5313,7 +5621,8 @@ void update_detail(App& app, Input input, SDL_Joystick* joystick) {
         return;
     }
     if (input.r && app.achievements && !app.achievements->all.empty()) {
-        app.achievements_first = 0;
+        app.achievement_cursor = 0;
+        app.page_code = false;
         app.page_view = PageView::Achievements;
         return;
     }
@@ -5501,17 +5810,26 @@ enum class PlayRow {
     Resume, Panel, Screenshot, SaveClip, KeepClips, XboxButton, Leave,
     Volume, Upscale, UpscaleStyle, Sharpness, Brightness, Contrast, Saturation,
     Vision,
-    Profile, Gyro, Mapping, Vibration, SwapSticks,
-    Clock, Battery, Time, Link, Pinned, WonNotice, Strength, Corner, Stats,
+    Profile, Gyro, Mapping, Vibration, SwapSticks, Mouse, MouseSpeed,
+    Clock, Battery, Time, Link, Data, Pinned, WonNotice, Strength, Corner, Stats,
     Achievement
 };
-enum PlayTab { kTabGame, kTabPicture, kTabControls, kTabWidgets, kTabWon, kPlayTabs };
+enum PlayTab {
+    kTabGame, kTabPicture, kTabControls, kTabWidgets, kTabWon, kTabLink, kPlayTabs
+};
 
 struct PlayEntry {
     PlayRow id;
     MenuRowView view;
     std::string achievement;  // its id, for those
 };
+
+// The game takes a mouse as such, and the player wants it that way.
+bool real_mouse(const App& app) {
+    const std::vector<std::string>& tags = app.launch_game.tags;
+    return app.play_settings.mouse == 2 && !app.launching_home &&
+           std::find(tags.begin(), tags.end(), "p:mkb") != tags.end();
+}
 
 std::vector<PlayEntry> play_entries(App& app, int tab) {
     using layer::Icon;
@@ -5590,6 +5908,19 @@ std::vector<PlayEntry> play_entries(App& app, int tab) {
                 tr(kGyroLabels[set.gyro]),
                 tr("Turning the controller, or the console, moves the right "
                    "stick."));
+            if (kHasPointer) {
+                add(PlayRow::Mouse, Icon::Mouse, tr("Mouse in games"),
+                    tr(kMouseLabels[set.mouse]),
+                    set.mouse == 2 && !real_mouse(app)
+                        ? tr("This game is not marked as playable with a mouse: "
+                             "it moves the right stick.")
+                        : tr("Slide a Joy-Con 2 on its edge over the table to "
+                             "look around."));
+                if (set.mouse != 0)
+                    add(PlayRow::MouseSpeed, Icon::Mouse, tr("Mouse sensitivity"),
+                        tr(kGyroSpeedLabels[set.mouse_speed]),
+                        tr("How far the view goes for what the mouse moves."));
+            }
             add(PlayRow::Mapping, Icon::Gamepad, tr("Button layout"),
                 set.mapping == 0 ? "A = B" : "A = A",
                 tr("By position, or by the letters on the buttons."));
@@ -5609,6 +5940,8 @@ std::vector<PlayEntry> play_entries(App& app, int tab) {
                 on_off(set.show_time), tr("Since the game began today."));
             add(PlayRow::Link, Icon::Signal, tr("Connection"),
                 on_off(set.show_link), tr("How well the video is arriving."));
+            add(PlayRow::Data, Icon::Data, tr("Data used"), on_off(set.show_data),
+                tr("What the game has brought from the network this time."));
             add(PlayRow::Pinned, Icon::Pin, tr("Pinned achievement"),
                 on_off(set.show_pinned),
                 tr("The one you choose in Achievements, with how far it is."));
@@ -5719,6 +6052,14 @@ bool use_row(App& app, const PlayEntry& row, int step, bool with_a) {
             turn(set.gyro, kGyroModes);
             keep_play_setting(app, "gyro");
             break;
+        case PlayRow::Mouse:
+            turn(set.mouse, kMouseModes);
+            keep_play_setting(app, "mouse");
+            break;
+        case PlayRow::MouseSpeed:
+            turn(set.mouse_speed, kGyroSpeeds);
+            keep_play_setting(app, "mouse_speed");
+            break;
         case PlayRow::Mapping:
             turn(set.mapping, 2);
             keep_play_setting(app, "mapping");
@@ -5732,6 +6073,7 @@ bool use_row(App& app, const PlayEntry& row, int step, bool with_a) {
         case PlayRow::Battery: flip(set.show_battery, "show_battery"); break;
         case PlayRow::Time: flip(set.show_time, "show_time"); break;
         case PlayRow::Link: flip(set.show_link, "show_link"); break;
+        case PlayRow::Data: flip(set.show_data, "show_data"); break;
         case PlayRow::Pinned: flip(set.show_pinned, "show_pinned"); break;
         case PlayRow::WonNotice: flip(set.won_notice, "won_notice"); break;
         case PlayRow::Strength:
@@ -5763,6 +6105,7 @@ void open_menu(App& app, int tab, int row) {
     menu.swallow = menu.changed = true;
     menu.note_until = SDL_GetTicks();
     menu.hits.clear();
+    menu.code = {};
     if (app.settings.tips) {  // found: it needs no more telling
         app.settings.tips = false;
         save_settings(app.settings);
@@ -5784,6 +6127,13 @@ bool update_menu(App& app, Input input) {
         menu.row = 0;
         menu.changed = true;
     };
+    if (menu.code.code) {
+        if (input.a || input.b || input.x || input.touch) {
+            menu.code = {};
+            menu.changed = menu.swallow = true;
+        }
+        return false;
+    }
     int step = (input.right || input.a ? 1 : 0) - (input.left ? 1 : 0);
     bool with_a = input.a;
     if (input.l || input.r || input.swipe_cols)
@@ -5818,6 +6168,15 @@ bool update_menu(App& app, Input input) {
     if (input.b) {
         menu.open = false;
         menu.swallow = menu.changed = true;
+        return false;
+    }
+    if (input.x && menu.tab == kTabWon && count > 0) {
+        const PlayEntry& one = rows[std::clamp(menu.row, 0, count - 1)];
+        // As big as it can be with whole pixels for each of its squares.
+        menu.code = {qr_picture(guide_url(menu.xbox_id, one.achievement), 444),
+                     tr("Its guide in TrueAchievements"), one.view.label,
+                     tr("Scan it with your phone's camera")};
+        menu.changed = true;
         return false;
     }
     if (step == 0 || count == 0) return false;
@@ -5888,6 +6247,47 @@ std::string session_text(std::int64_t seconds) {
     return text.empty() ? "0 min" : text;
 }
 
+// "1.2 GB"
+std::string data_text(double bytes) {
+    char text[24];
+    if (bytes < 1e9) std::snprintf(text, sizeof(text), "%.0f MB", bytes / 1e6);
+    else std::snprintf(text, sizeof(text), "%.1f GB", bytes / 1e9);
+    return text;
+}
+
+// The connection's tab.
+LinkView link_view(App& app) {
+    const stream::Engine::Figures now = app.engine->figures();
+    auto with = [](const char* format, double value) {
+        char text[32];
+        std::snprintf(text, sizeof(text), format, value);
+        return std::string(text);
+    };
+    LinkView view;
+    const std::string server = app.engine->server();
+    view.figures = {
+        {tr("Server"), app.launching_home ? console_label(app)
+                                          : server_name(server)},
+        {tr("Ping"), now.ping_ms > 0 ? std::to_string(now.ping_ms) + " ms" : "–",
+         now.ping_ms > 0 ? ping_level(now.ping_ms) : 3},
+        {tr("Speed"), with("%.1f Mbps", now.mbps)},
+        {tr("Lost packets"), with("%.1f %%", now.loss),
+         now.loss < 1 ? 3 : now.loss < 3 ? 2 : now.loss < 8 ? 1 : 0},
+        {tr("Picture"), std::to_string(app.engine->video_height()) +
+                            with("p  ·  %.0f fps", app.engine->fps())},
+        {tr("Lost frames"), std::to_string(now.lost_frames)},
+        {tr("Decoding"), with("%.1f ms", now.decode_ms)},
+        {tr("Data used"),
+         data_text(static_cast<double>(now.bytes)) +
+             (now.seconds >= 60
+                  ? " · " + data_text(now.bytes * 3600.0 / now.seconds) + "/h"
+                  : std::string())}};
+    view.pings = app.menu.pings;
+    view.about = tr("Ping: what a button takes to get to the server and back. The "
+                    "picture adds its own on top.");
+    return view;
+}
+
 PlayView play_view(App& app) {
     using layer::Icon;
     const StreamMenu& menu = app.menu;
@@ -5908,11 +6308,15 @@ PlayView play_view(App& app) {
     view.battery = battery_percent();
     view.charging = battery_charging();
     view.link = app.engine->link_level();
+    const stream::Engine::Figures figures = app.engine->figures();
+    view.ping = figures.ping_ms;
+    view.data = data_text(static_cast<double>(figures.bytes));
 
     view.show_clock = set.show_clock;
     view.show_battery = set.show_battery;
     view.show_time = set.show_time;
     view.show_link = set.show_link;
+    view.show_data = set.show_data;
     view.show_pinned = set.show_pinned;
     view.corner = set.widget_corner;
     view.strength = set.widget_strength;
@@ -5963,8 +6367,12 @@ PlayView play_view(App& app) {
                      {Icon::Picture, tr("Picture and sound")},
                      {Icon::Sliders, tr("Controls")},
                      {Icon::Widgets, tr("Widgets")},
-                     {Icon::Trophy, tr("Achievements")}};
+                     {Icon::Trophy, tr("Achievements")},
+                     {Icon::Signal, tr("Connection")}};
         view.tab = menu.tab;
+        view.link_tab = menu.tab == kTabLink;
+        if (view.link_tab) view.link_view = link_view(app);
+        view.code = menu.code;
         for (PlayEntry& entry : play_entries(app, menu.tab))
             view.rows.push_back(std::move(entry.view));
         const int count = static_cast<int>(view.rows.size());
@@ -5975,15 +6383,17 @@ PlayView play_view(App& app) {
             const int first = first_menu_row(view.row, count);
             const auto entries = play_entries(app, menu.tab);
             for (int i = first; i < std::min(count, first + kMenuRowsShown); ++i) {
-                view.rows[i].help +=
-                    (view.rows[i].help.empty() ? "" : "  ·  ") +
-                    std::string(tr(view.rows[i].marked ? "A lets go of it"
-                                                       : "A pins it"));
                 for (const Achievement* one : left)
                     if (one->id == entries[i].achievement)
                         view.rows[i].picture =
                             achievement_view(app, *one, true).picture;
             }
+        }
+        if (menu.tab == kTabWon && count > 0) {
+            view.keys = {{"A", tr(view.rows[view.row].marked ? "Unpin" : "Pin")}};
+            if (!guide_url(menu.xbox_id, "").empty())
+                view.keys.push_back({"X", tr("Guide")});
+            view.keys.push_back({"B", tr("Back")});
         }
         if (menu.tab == kTabWon)
             view.empty = !list ? tr("Xbox has not told the achievements of this "
@@ -6017,7 +6427,14 @@ PlayView play_view(App& app) {
         view.toast = true;
         view.won = achievement_view(app, menu.won, true);
     }
-    if (app.settings.debug_hud) view.stats = app.engine->stats_text();
+    if (app.settings.debug_hud) {
+        view.stats = app.engine->stats_text();
+        char more[64];
+        std::snprintf(more, sizeof(more), "\nping %d ms  dec %.1f ms\nlost %u",
+                      figures.ping_ms, figures.decode_ms,
+                      static_cast<unsigned>(figures.lost_frames));
+        view.stats += more + ("  " + view.data);
+    }
     return view;
 }
 
@@ -6078,6 +6495,13 @@ void update_play(App& app) {
     menu.laid_at = now;
     menu.changed = false;
 
+    if (const auto figures = app.engine->figures();
+        figures.seconds != menu.pings_at) {
+        menu.pings_at = figures.seconds;
+        menu.pings.push_back(figures.ping_ms);
+        if (static_cast<int>(menu.pings.size()) > kPingsKept)
+            menu.pings.erase(menu.pings.begin());
+    }
     const Game& game = app.launch_game;
     if (!menu.following && !app.launching_home && !game.product_id.empty()) {
         const char* locale = kUiLanguageLocales[ui_language()];
@@ -6085,6 +6509,7 @@ void update_play(App& app) {
         app.store_pages->state(game.product_id, locale, &page);
         if (page) {
             menu.following = true;
+            menu.xbox_id = page->xbox_title_id;
             app.companion->follow(
                 page->xbox_title_id, locale, app.auth->xbox_live_token(),
                 app.store_pages->achievements(game.product_id, locale));
@@ -6146,17 +6571,86 @@ void send_other_players(App& app) {
 #endif
 }
 
+// What the mouse has done and the game has not been told yet.
+struct MouseToGame {
+    MouseAim aim;
+    float x = 0, y = 0;       // when it goes as a mouse
+    std::uint8_t buttons = 0, told = 0;
+    Uint32 at = 0;
+} g_mouse;
+
+// A Joy-Con 2 sliding over the table while a game is on. When the game takes it
+// as a mouse, its two buttons are no longer those of the controller. False: it
+// is not being used.
+bool read_mouse(App& app, PadView& view) {
+    g_mouse.buttons = 0;
+    const Settings& set = app.play_settings;
+    if (!kHasPointer || set.mouse == 0 || !pointer_safe(app)) {
+        g_mouse.aim.reset();
+        return false;
+    }
+    const bool as_mouse = real_mouse(app);
+    const std::uint32_t left = 1u << (app.pointer.left_hand() ? kBtnZL : kBtnZR);
+    const std::uint32_t right = 1u << (app.pointer.left_hand() ? kBtnL : kBtnR);
+    int dx = 0, dy = 0;
+    if (!app.pointer.slide(dx, dy, as_mouse && (view.buttons & (left | right)),
+                           SDL_GetTicks())) {
+        g_mouse.aim.reset();
+        return false;
+    }
+    if (!as_mouse) {
+        g_mouse.aim.move(dx, dy);
+        return true;
+    }
+    g_mouse.x += dx * kMouseScaleValues[set.mouse_speed];
+    g_mouse.y += dy * kMouseScaleValues[set.mouse_speed];
+    if (view.buttons & left) g_mouse.buttons |= xcloud::MouseEvent::Left;
+    if (view.buttons & right) g_mouse.buttons |= xcloud::MouseEvent::Right;
+    view.buttons &= ~(left | right);
+    return true;
+}
+
+// To the right stick of `frame`, or to the game as it is.
+void move_mouse(App& app, xcloud::GamepadFrame& frame, bool playing) {
+    const Uint32 now = SDL_GetTicks();
+    const float ms = static_cast<float>(std::clamp<Uint32>(now - g_mouse.at, 1, 50));
+    g_mouse.at = now;
+    if (!playing) {  // and what it had pressed is let go of
+        g_mouse.aim.reset();
+        g_mouse.buttons = 0;
+        g_mouse.x = g_mouse.y = 0;
+    }
+    g_mouse.aim.aim(frame, ms, kMouseSpeedValues[app.play_settings.mouse_speed]);
+    xcloud::MouseEvent mouse;
+    mouse.x = static_cast<std::int32_t>(g_mouse.x);
+    mouse.y = static_cast<std::int32_t>(g_mouse.y);
+    mouse.buttons = g_mouse.buttons;
+    if (mouse.x == 0 && mouse.y == 0 && mouse.buttons == g_mouse.told) return;
+    if (!app.engine->send_mouse(mouse)) {  // with the next one, if it is soon
+        g_mouse.x = std::clamp(g_mouse.x, -400.0f, 400.0f);
+        g_mouse.y = std::clamp(g_mouse.y, -400.0f, 400.0f);
+        return;
+    }
+    g_mouse.x -= static_cast<float>(mouse.x);
+    g_mouse.y -= static_cast<float>(mouse.y);
+    g_mouse.told = mouse.buttons;
+}
+
 // Everything the players do, to the game.
 void send_input(App& app, SDL_Joystick* joystick) {
-    const PadView view = pad_view(joystick);
+    PadView view = pad_view(joystick);
     if (!view.buttons) app.menu.swallow = false;
     xcloud::GamepadFrame frame;  // nothing pressed
     const Settings& set = app.play_settings;
-    if (!app.menu.open && !app.menu.wheel && !app.menu.swallow) {
+    const bool playing =
+        !app.menu.open && !app.menu.wheel && !app.menu.swallow;
+    const bool sliding = playing && read_mouse(app, view);
+    if (playing) {
         frame = read_gamepad(view, 0, pad_shape(set), SDL_GetTicks());
         static GyroAim gyro;
         Motion motion;
-        if (set.gyro != 0 && read_motion(motion)) {
+        // Not with the mouse: it turns too when it goes round on the table.
+        if (set.gyro != 0 && !sliding && read_motion(motion)) {
             // Always followed, to know which way is up when it is needed.
             GyroAim::Aim aim = gyro.update(motion);
             if (set.gyro_invert & 1) aim.up = -aim.up;
@@ -6167,6 +6661,7 @@ void send_input(App& app, SDL_Joystick* joystick) {
             gyro.reset();
         }
     }
+    move_mouse(app, frame, playing);
     if (static_cast<Sint32>(app.menu.nexus_until - SDL_GetTicks()) > 0 &&
         app.menu.nexus_until)
         frame.nexus = true;
@@ -6416,7 +6911,9 @@ int main(int argc, char** argv) {
     load_accounts();  // registry + migration; sets the active account
     app.auth = std::make_unique<XboxAuth>(user_path("tokens.json"));
     app.auth->set_abort_flag(&app.abort_http);
+    app.cloud = std::make_unique<CloudInfo>(*app.auth);
     app.settings = load_settings();
+    app.auth->set_server(app.settings.server);
     apply_ui_language(app.settings);
     app.skin.load(data_dir());
     app.favorites = load_id_list("favorites.json");
@@ -6468,6 +6965,7 @@ int main(int argc, char** argv) {
         if (app.updates)
             app.updates->allow(app.scene != Scene::Stream &&
                                app.scene != Scene::Detail &&
+                               app.scene != Scene::Servers &&
                                !app.worker.joinable());
 
         // A tap on the footer hint bar acts as that button press.
@@ -6860,6 +7358,10 @@ int main(int argc, char** argv) {
                     open_look(app, Scene::Settings);
                     break;
                 }
+                if (input.a && row == SettingId::Server) {
+                    open_servers(app);
+                    break;
+                }
                 if (input.a && row == SettingId::Accounts) {
                     app.accounts_cursor = 0;
                     app.remove_armed = false;
@@ -6872,7 +7374,9 @@ int main(int argc, char** argv) {
                     } else {
                         app.signout_armed = false;
                         cancel_refresh(app);
+                        app.abort_http = true;
                         app.auth->logout();  // drops this account's tokens
+                        app.abort_http = false;
                         for (const char* leaf : kAccountFiles)
                             std::remove(user_path(leaf).c_str());
                         // Signing out takes the account off the console. If
@@ -6956,6 +7460,10 @@ int main(int argc, char** argv) {
                         case SettingId::GyroInvert:
                             turn(set.gyro_invert, kInvertModes);
                             break;
+                        case SettingId::Mouse: turn(set.mouse, kMouseModes); break;
+                        case SettingId::MouseSpeed:
+                            turn(set.mouse_speed, kGyroSpeeds);
+                            break;
                         case SettingId::UpscaleStyle:
                             turn(set.upscale_style, 2);
                             break;
@@ -6970,6 +7478,8 @@ int main(int argc, char** argv) {
                             cancel_refresh(app);  // it is on its requests
                             turn(set.region, 6);
                             apply_region(set);  // takes effect next request
+                            app.auth->forget_streaming_credentials();
+                            app.cloud->forget();
                             break;
                         case SettingId::Language:
                             turn(set.language, kLanguageCount);
@@ -6992,6 +7502,7 @@ int main(int argc, char** argv) {
                         case SettingId::Source: turn(set.source, 3); break;
                         case SettingId::DebugHud: turn(set.debug_hud, 2); break;
                         case SettingId::Look:
+                        case SettingId::Server:
                         case SettingId::Buttons:
                         case SettingId::Accounts:
                         case SettingId::SignOut: break;  // A-rows, above
@@ -7116,6 +7627,8 @@ int main(int argc, char** argv) {
                 }
                 break;
             }
+
+            case Scene::Servers: update_servers(app, input, joystick); break;
 
             case Scene::Styles:
             case Scene::Look:
@@ -7362,8 +7875,13 @@ int main(int argc, char** argv) {
             // that window panics the OS error reporter itself (#33). stop()
             // is idempotent and preserves the Failed state, so the error
             // screen and A-to-retry behave as before.
-            if (app.engine->state() != stream::EngineState::Streaming)
-                app.engine->stop();
+            const stream::EngineState ended = app.engine->state();
+            if (ended != stream::EngineState::Streaming) app.engine->stop();
+            // Ended since this turn of the loop looked at it: stop() leaves
+            // nothing of that to be seen in the next one.
+            if (ended == stream::EngineState::Stopped &&
+                app.scene == Scene::Stream)
+                app.scene = Scene::Library;
             app.engine->end_deko_output();  // release the swapchain first
             app.gfx.resume();
             app.deko_active = false;
@@ -7435,6 +7953,7 @@ int main(int argc, char** argv) {
             case Scene::Settings: draw_settings(app); break;
             case Scene::Buttons: draw_buttons(app); break;
             case Scene::Accounts: draw_accounts(app); break;
+            case Scene::Servers: draw_servers(app); break;
             case Scene::Stream:
 #ifdef GNX_NATIVE_STREAM
                 draw_stream(app, joystick);
@@ -7468,6 +7987,7 @@ int main(int argc, char** argv) {
     if (app.signin_state == 0) app.signin_state = 4;
     app.abort_http = true;  // unblock any in-flight worker HTTP call
     join_worker(app);
+    app.cloud.reset();
     breadcrumb("workers joined");
 
 #ifdef GNX_NATIVE_STREAM

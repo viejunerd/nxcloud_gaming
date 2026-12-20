@@ -31,7 +31,7 @@ Color solid(Color c, const Color& under) {
 constexpr Color kWhite{255, 255, 255, 255}, kBlack{0, 0, 0, 255};
 constexpr Color kGold{240, 180, 60, 255};
 
-const char* link_word(int link) {
+std::string link_word(int link) {
     static const char* const kWords[4] = {"Very poor", "Poor", "Fair", "Good"};
     return tr(kWords[std::clamp(link, 0, 3)]);
 }
@@ -39,6 +39,17 @@ Color link_color(int link) {
     return link >= 3 ? Color{90, 210, 110, 255}
            : link == 2 ? kGold
                        : Color{238, 110, 100, 255};
+}
+
+std::string link_text(const PlayView& view) {
+    return link_word(view.link) +
+           (view.ping > 0 ? "  " + std::to_string(view.ping) + " ms"
+                          : std::string());
+}
+
+Color ping_color(int ping, const gfx::Palette& c) {
+    const int level = ping_level(ping);
+    return level >= 3 ? c.focus : link_color(level);
 }
 
 float letters(const std::string& text) {
@@ -91,7 +102,9 @@ void widgets(Scene& scene, const PlayView& view) {
     if (view.show_clock) add(icon_text(Icon::Clock) + view.clock);
     if (view.show_battery && view.battery >= 0) add(battery_text(view));
     if (view.show_time) add(icon_text(Icon::Timer) + view.session);
-    if (view.show_link) add(icon_text(Icon::Signal) + link_word(view.link));
+    if (view.show_link) add(icon_text(Icon::Signal) + link_text(view));
+    if (view.show_data && !view.data.empty())
+        add(icon_text(Icon::Data) + view.data);
     if (!text.empty()) {
         scene.chip(text, x, y, 48, 24, ink, back, right ? 'r' : 'l').extra = 18;
         y += top ? 58 : -(58 + 26);
@@ -225,7 +238,7 @@ void panel(Scene& scene, const PlayView& view, const gfx::Palette& c) {
                            view.battery <= 15 && !view.charging
                                ? Color{238, 110, 100, 255}
                                : c.text});
-    figures.push_back({Icon::Signal, "Connection", link_word(view.link),
+    figures.push_back({Icon::Signal, "Connection", link_text(view),
                        view.link >= 3 ? c.text : link_color(view.link)});
     float x = 400;
     const float step = (1840.0f + 40 - 30 - x) / figures.size();
@@ -242,6 +255,46 @@ void panel(Scene& scene, const PlayView& view, const gfx::Palette& c) {
 }
 
 // ---- the menu ------------------------------------------------------------------
+
+// Figures in two columns, and the last minute of pings below.
+void link(Scene& scene, const LinkView& view, const gfx::Palette& c, float x,
+          float y, float w) {
+    const Color faint = with_alpha(c.text, 26);
+    constexpr float kGap = 12, kCardH = 78;
+    const float card_w = (w - kGap) / 2;
+    const int count = static_cast<int>(view.figures.size());
+    for (int i = 0; i < count; ++i) {
+        const LinkView::Figure& one = view.figures[i];
+        const float left = x + (i % 2) * (card_w + kGap);
+        const float top = y + (i / 2) * (kCardH + kGap);
+        scene.box(left, top, card_w, kCardH, faint, 14);
+        scene.text(one.name, left + 18, top + 9, card_w - 36, 20, c.text_dim);
+        scene.text(one.value, left + 18, top + 34, card_w - 36, 28,
+                   one.level >= 3 ? c.text : link_color(one.level), 'l', true);
+    }
+    y += (count + 1) / 2 * (kCardH + kGap) + 4;
+
+    constexpr float kH = 168, kBars = 108;
+    scene.box(x, y, w, kH, faint, 14);
+    scene.text(tr("Ping in the last minute"), x + 18, y + 10, w - 36, 20,
+               c.text_dim);
+    int most = 0;
+    for (int ping : view.pings) most = std::max(most, ping);
+    if (most == 0) return;
+    // Not to make a drama of 20 ms that become 25.
+    const float full = static_cast<float>(std::max(most, 60));
+    scene.text(trf("up to {} ms", std::to_string(most)), x + 18, y + 10, w - 36,
+               20, c.text_dim, 'r');
+    const float step = (w - 36) / kPingsKept;
+    const int shown = std::min<int>(kPingsKept, view.pings.size());
+    for (int i = 0; i < shown; ++i) {
+        const int ping = view.pings[view.pings.size() - shown + i];
+        if (ping <= 0) continue;
+        const float h = std::max(4.0f, kBars * ping / full);
+        scene.box(x + 18 + (kPingsKept - shown + i) * step, y + kH - 16 - h,
+                  step - 3, h, ping_color(ping, c), 3);
+    }
+}
 
 void menu(Scene& scene, const PlayView& view, const gfx::Palette& c,
           std::vector<OverlayHit>* hits) {
@@ -289,6 +342,18 @@ void menu(Scene& scene, const PlayView& view, const gfx::Palette& c,
     if (view.tab >= 0 && view.tab < count)
         scene.text(view.tabs[view.tab].second, kIn, tabs_y + 76, kRoom, 28,
                    c.focus, 'l', true);
+
+    if (view.link_tab) {
+        link(scene, view.link_view, c, kIn, tabs_y + 124, kRoom);
+        scene.box(kIn, kY + kH - 142, kRoom, 1, faint);
+        scene.text(view.link_view.about, kIn, kY + kH - 128, kRoom, 24,
+                   c.text_dim)
+            .lines = 2;
+        scene.text("L R  " + std::string(tr("Section")) + "      B  " +
+                       tr("Back to the game"),
+                   kIn, kY + kH - 50, kRoom, 24, c.text, 'c');
+        return;
+    }
 
     // The rows
     const int rows = static_cast<int>(view.rows.size());
@@ -360,9 +425,12 @@ void menu(Scene& scene, const PlayView& view, const gfx::Palette& c,
         scene.text(view.rows[std::clamp(view.row, 0, rows - 1)].help, kIn,
                    foot + 14, kRoom, 24, c.text_dim)
             .lines = 2;
-    scene.text("L R  " + std::string(tr("Section")) + "      A  " + tr("Choose") +
-                   "      B  " + tr("Back to the game"),
-               kIn, kY + kH - 50, kRoom, 24, c.text, 'c');
+    std::string keys = "L R  " + std::string(tr("Section"));
+    for (const auto& [key, what] : view.keys) keys += "      " + key + "  " + what;
+    if (view.keys.empty())
+        keys += "      A  " + std::string(tr("Choose")) + "      B  " +
+                tr("Back to the game");
+    scene.text(keys, kIn, kY + kH - 50, kRoom, 24, c.text, 'c');
 }
 
 // ---- the wheel -----------------------------------------------------------------
@@ -407,6 +475,27 @@ void wheel(Scene& scene, const PlayView& view, const gfx::Palette& c,
                    'c');
 }
 
+// ---- something for the phone ----------------------------------------------------
+
+void code_card(Scene& scene, const CodeView& view, const gfx::Palette& c) {
+    if (!view.code) return;
+    const Color base = with_alpha(c.bg, 255);
+    const float side = static_cast<float>(view.code->w);
+    const float w = std::max(side + 120, 720.0f), h = side + 296;
+    const float x = (1920 - w) / 2, y = (1080 - h) / 2;
+    scene.box(0, 0, 1920, 1080, with_alpha(kBlack, 150));
+    scene.box(x, y, w, h, with_alpha(solid(c.surface, base), 250), 30).color2 =
+        base;
+    scene.frame(x, y, w, h, with_alpha(c.focus, 160), 30, 3);
+    scene.text(view.title, x + 40, y + 30, w - 80, 32, c.text, 'c', true);
+    scene.text(view.line, x + 40, y + 78, w - 80, 24, c.focus, 'c').lines = 2;
+    scene.image(view.code, x + (w - side) / 2, y + 152, side, side);
+    scene.text(view.hint, x + 40, y + h - 124, w - 80, 24, c.text_dim, 'c')
+        .lines = 2;
+    scene.text("B  " + std::string(tr("Close")), x + 40, y + h - 50, w - 80, 24,
+               c.text, 'c');
+}
+
 // ---- notices -------------------------------------------------------------------
 
 void notices(Scene& scene, const PlayView& view) {
@@ -443,6 +532,10 @@ void notices(Scene& scene, const PlayView& view) {
 
 }  // namespace
 
+int ping_level(int ms) {
+    return ms < 60 ? 3 : ms < 110 ? 2 : ms < 180 ? 1 : 0;
+}
+
 int first_menu_row(int row, int count) {
     return std::clamp(row - kMenuRowsShown / 2, 0,
                       std::max(0, count - kMenuRowsShown));
@@ -464,6 +557,7 @@ layer::Scene play_scene(const PlayView& view, const gfx::Palette& style,
     stats(scene, view);
     if (view.wheel) wheel(scene, view, style, hits);
     else if (view.menu) menu(scene, view, style, hits);
+    code_card(scene, view.code, style);
     notices(scene, view);
     return scene;
 }

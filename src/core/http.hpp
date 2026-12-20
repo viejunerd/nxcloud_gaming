@@ -38,6 +38,10 @@ public:
     void download(const std::string& url, std::FILE* out, long long from,
                   const std::function<void(long long)>& progress);
 
+    // Milliseconds to the server at `url` ("https://host") and back: only
+    // connects, without a word. -1 if it does not answer in two seconds.
+    int reach_ms(const std::string& url);
+
     static std::string urlencode(const std::string& value);
 
     // Release libcurl's process-wide state. Call once, after the last Http

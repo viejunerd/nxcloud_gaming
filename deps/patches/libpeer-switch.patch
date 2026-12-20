@@ -162,7 +162,7 @@ index 7721f87..e003079 100644
  )
 -
 diff --git a/src/agent.c b/src/agent.c
-index 57de5c9..dd9d7e0 100644
+index 57de5c9..74a9102 100644
 --- a/src/agent.c
 +++ b/src/agent.c
 @@ -13,7 +13,15 @@
@@ -190,7 +190,18 @@ index 57de5c9..dd9d7e0 100644
  }
  
  int agent_create(Agent* agent) {
-@@ -339,6 +348,20 @@ static void agent_create_binding_request(Agent* agent, StunMessage* msg) {
+@@ -325,6 +334,10 @@ static void agent_create_binding_request(Agent* agent, StunMessage* msg) {
+   uint64_t tie_breaker = 0;  // always be controlled
+   // send binding request
+   stun_msg_create(msg, STUN_CLASS_REQUEST | STUN_METHOD_BINDING);
++  // Every request goes out with the same id. Once connected they are told
++  // apart, to know which one an answer is for.
++  if (agent->consent_count)
++    ((StunHeader*)msg->buf)->transaction_id[2] = htonl(agent->consent_count);
+   char username[584];
+   memset(username, 0, sizeof(username));
+   snprintf(username, sizeof(username), "%s:%s", agent->remote_ufrag, agent->local_ufrag);
+@@ -339,6 +352,22 @@ static void agent_create_binding_request(Agent* agent, StunMessage* msg) {
    stun_msg_finish(msg, STUN_CREDENTIAL_SHORT_TERM, agent->remote_upwd, strlen(agent->remote_upwd));
  }
  
@@ -204,6 +215,8 @@ index 57de5c9..dd9d7e0 100644
 +    return -1;
 +  StunMessage msg;
 +  memset(&msg, 0, sizeof(msg));
++  agent->consent_count++;
++  agent->consent_time = (uint32_t)ports_get_epoch_time();
 +  agent_create_binding_request(agent, &msg);
 +  return agent_socket_send(agent, &pair->remote->addr, msg.buf, msg.size);
 +}
@@ -211,7 +224,20 @@ index 57de5c9..dd9d7e0 100644
  void agent_process_stun_request(Agent* agent, StunMessage* stun_msg, Address* addr) {
    StunMessage msg;
    StunHeader* header;
-@@ -373,7 +396,11 @@ int agent_recv(Agent* agent, uint8_t* buf, int len) {
+@@ -362,6 +391,12 @@ void agent_process_stun_response(Agent* agent, StunMessage* stun_msg) {
+     case STUN_METHOD_BINDING:
+       if (stun_msg_is_valid(stun_msg->buf, stun_msg->size, agent->remote_upwd) == 0) {
+         agent->nominated_pair->state = ICE_CANDIDATE_STATE_SUCCEEDED;
++        if (agent->consent_count &&
++            ((StunHeader*)stun_msg->buf)->transaction_id[2] == htonl(agent->consent_count)) {
++          int32_t took = (int32_t)((uint32_t)ports_get_epoch_time() - agent->consent_time);
++          if (took >= 0 && took < 10000)
++            agent->rtt_ms = took > 0 ? took : 1;
++        }
+       }
+       break;
+     default:
+@@ -373,7 +408,13 @@ int agent_recv(Agent* agent, uint8_t* buf, int len) {
    int ret = -1;
    StunMessage stun_msg;
    Address addr;
@@ -221,10 +247,12 @@ index 57de5c9..dd9d7e0 100644
 +  // STUN packets are consumed here (returning 0).
 +  if ((ret = agent_socket_recv(agent, &addr, buf, len)) > 0 &&
 +      stun_probe(buf, len) == 0) {
++    if (ret > (int)sizeof(stun_msg.buf))  // anybody could send one
++      return 0;
      memcpy(stun_msg.buf, buf, ret);
      stun_msg.size = ret;
      stun_parse_msg_buf(&stun_msg);
-@@ -434,18 +461,112 @@ void agent_set_remote_description(Agent* agent, char* description) {
+@@ -434,18 +475,112 @@ void agent_set_remote_description(Agent* agent, char* description) {
    LOGD("remote upwd: %s", agent->remote_upwd);
  }
  
@@ -346,7 +374,7 @@ index 57de5c9..dd9d7e0 100644
      }
    }
    LOGD("candidate pairs num: %d", agent->candidate_pairs_num);
-@@ -501,6 +622,16 @@ int agent_select_candidate_pair(Agent* agent) {
+@@ -501,6 +636,16 @@ int agent_select_candidate_pair(Agent* agent) {
        return 0;
      }
    }
@@ -365,18 +393,24 @@ index 57de5c9..dd9d7e0 100644
    return -1;
  }
 diff --git a/src/agent.h b/src/agent.h
-index 382d5a4..f696cb7 100644
+index 382d5a4..64ab5c2 100644
 --- a/src/agent.h
 +++ b/src/agent.h
-@@ -68,6 +68,7 @@ struct Agent {
+@@ -68,8 +68,13 @@ struct Agent {
    IceCandidatePair* nominated_pair;
  
    int candidate_pairs_num;
 +  int conncheck_rounds; /* completed passes over the whole pair list */
    int use_candidate;
    uint32_t transaction_id[3];
++
++  uint32_t consent_count; /* consent requests sent: the id of the last one */
++  uint32_t consent_time;  /* when, in ms */
++  int rtt_ms;             /* what the last answered one took; 0 = none yet */
  };
-@@ -80,6 +81,9 @@ void agent_get_local_description(Agent* agent, char* description, int length);
+ 
+ void agent_gather_candidate(Agent* agent, const char* urls, const char* username, const char* credential);
+@@ -80,6 +85,9 @@ void agent_get_local_description(Agent* agent, char* description, int length);
  
  int agent_send(Agent* agent, const uint8_t* buf, int len);
  
@@ -499,7 +533,7 @@ index dd54616..0d9ef47 100644
  
  int dtls_srtp_probe(uint8_t* buf) {
 diff --git a/src/peer_connection.c b/src/peer_connection.c
-index c763e80..7bf3200 100644
+index c763e80..a66b8c4 100644
 --- a/src/peer_connection.c
 +++ b/src/peer_connection.c
 @@ -45,6 +45,10 @@ struct PeerConnection {
@@ -588,7 +622,7 @@ index c763e80..7bf3200 100644
        case RTCP_RR:
          LOGD("RTCP_PR");
          if (rtcp_header->rc > 0) {
-@@ -213,6 +247,161 @@ int peer_connection_send_video(PeerConnection* pc, const uint8_t* buf, size_t le
+@@ -213,6 +247,165 @@ int peer_connection_send_video(PeerConnection* pc, const uint8_t* buf, size_t le
    return rtp_encoder_encode(&pc->vrtp_encoder, buf, len);
  }
  
@@ -614,6 +648,10 @@ index c763e80..7bf3200 100644
 +  if (pc == NULL || pc->state != PEER_CONNECTION_COMPLETED)
 +    return -1;
 +  return agent_send_binding_request(&pc->agent);
++}
++
++int peer_connection_get_rtt(PeerConnection* pc) {
++  return pc ? pc->agent.rtt_ms : 0;
 +}
 +
 +// Send an RTCP Generic NACK (RFC 4585 RTPFB, FMT=1) to request retransmission
@@ -750,7 +788,7 @@ index c763e80..7bf3200 100644
  int peer_connection_datachannel_send(PeerConnection* pc, char* message, size_t len) {
    return peer_connection_datachannel_send_sid(pc, message, len, 0);
  }
-@@ -228,6 +417,17 @@ int peer_connection_datachannel_send_sid(PeerConnection* pc, char* message, size
+@@ -228,6 +421,17 @@ int peer_connection_datachannel_send_sid(PeerConnection* pc, char* message, size
      return sctp_outgoing_data(&pc->sctp, message, len, PPID_BINARY, sid);
  }
  
@@ -768,7 +806,7 @@ index c763e80..7bf3200 100644
  int peer_connection_create_datachannel(PeerConnection* pc, DecpChannelType channel_type, uint16_t priority, uint32_t reliability_parameter, char* label, char* protocol) {
    return peer_connection_create_datachannel_sid(pc, channel_type, priority, reliability_parameter, label, protocol, 0);
  }
-@@ -268,6 +468,7 @@ int peer_connection_create_datachannel_sid(PeerConnection* pc, DecpChannelType c
+@@ -268,6 +472,7 @@ int peer_connection_create_datachannel_sid(PeerConnection* pc, DecpChannelType c
    }
  
    msg[0] = DATA_CHANNEL_OPEN;
@@ -776,7 +814,7 @@ index c763e80..7bf3200 100644
    memcpy(msg + 2, &priority_big_endian, sizeof(uint16_t));
    memcpy(msg + 4, &reliability_big_endian, sizeof(uint32_t));
    memcpy(msg + 8, &label_length, sizeof(uint16_t));
-@@ -277,6 +478,20 @@ int peer_connection_create_datachannel_sid(PeerConnection* pc, DecpChannelType c
+@@ -277,6 +482,20 @@ int peer_connection_create_datachannel_sid(PeerConnection* pc, DecpChannelType c
  
    rtrn = sctp_outgoing_data(&pc->sctp, msg, msg_size, PPID_CONTROL, sid);
    free(msg);
@@ -797,7 +835,7 @@ index c763e80..7bf3200 100644
    return rtrn;
  }
  
-@@ -325,6 +540,7 @@ int peer_connection_loop(PeerConnection* pc) {
+@@ -325,6 +544,7 @@ int peer_connection_loop(PeerConnection* pc) {
            peer_connection_incoming_rtcp(pc, pc->agent_buf, pc->agent_ret);
  
          } else if (dtls_srtp_probe(pc->agent_buf)) {
@@ -805,7 +843,7 @@ index c763e80..7bf3200 100644
            int ret = dtls_srtp_read(&pc->dtls_srtp, pc->temp_buf, sizeof(pc->temp_buf));
            LOGD("Got DTLS data %d", ret);
  
-@@ -332,6 +548,11 @@ int peer_connection_loop(PeerConnection* pc) {
+@@ -332,6 +552,11 @@ int peer_connection_loop(PeerConnection* pc) {
              sctp_incoming_data(&pc->sctp, (char*)pc->temp_buf, ret);
            }
  
@@ -817,7 +855,7 @@ index c763e80..7bf3200 100644
          } else if (rtp_packet_validate(pc->agent_buf, pc->agent_ret)) {
            LOGD("Got RTP packet");
  
-@@ -342,6 +563,26 @@ int peer_connection_loop(PeerConnection* pc) {
+@@ -342,6 +567,26 @@ int peer_connection_loop(PeerConnection* pc) {
              rtp_decoder_decode(&pc->artp_decoder, pc->agent_buf, pc->agent_ret);
            } else if (ssrc == pc->remote_vssrc) {
              rtp_decoder_decode(&pc->vrtp_decoder, pc->agent_buf, pc->agent_ret);
@@ -844,7 +882,7 @@ index c763e80..7bf3200 100644
            }
  
          } else {
-@@ -365,7 +606,9 @@ int peer_connection_loop(PeerConnection* pc) {
+@@ -365,7 +610,9 @@ int peer_connection_loop(PeerConnection* pc) {
        break;
    }
  
@@ -855,7 +893,7 @@ index c763e80..7bf3200 100644
  }
  
  void peer_connection_set_remote_description(PeerConnection* pc, const char* sdp, SdpType type) {
-@@ -432,7 +675,11 @@ static const char* peer_connection_create_sdp(PeerConnection* pc, SdpType sdp_ty
+@@ -432,7 +679,11 @@ static const char* peer_connection_create_sdp(PeerConnection* pc, SdpType sdp_ty
  
    switch (sdp_type) {
      case SDP_TYPE_OFFER:
@@ -868,7 +906,7 @@ index c763e80..7bf3200 100644
        agent_clear_candidates(&pc->agent);
        pc->agent.mode = AGENT_MODE_CONTROLLING;
        break;
-@@ -578,6 +825,10 @@ char* peer_connection_lookup_sid_label(PeerConnection* pc, uint16_t sid) {
+@@ -578,6 +829,10 @@ char* peer_connection_lookup_sid_label(PeerConnection* pc, uint16_t sid) {
  
  int peer_connection_add_ice_candidate(PeerConnection* pc, char* candidate) {
    Agent* agent = &pc->agent;
@@ -880,10 +918,10 @@ index c763e80..7bf3200 100644
      return -1;
    }
 diff --git a/src/peer_connection.h b/src/peer_connection.h
-index b087893..9f6ee48 100644
+index b087893..84fc12f 100644
 --- a/src/peer_connection.h
 +++ b/src/peer_connection.h
-@@ -113,10 +113,32 @@ int peer_connection_datachannel_send(PeerConnection* pc, char* message, size_t l
+@@ -113,10 +113,35 @@ int peer_connection_datachannel_send(PeerConnection* pc, char* message, size_t l
  
  int peer_connection_datachannel_send_sid(PeerConnection* pc, char* message, size_t len, uint16_t sid);
  
@@ -907,6 +945,9 @@ index b087893..9f6ee48 100644
 +
 +// Send an ICE consent-freshness STUN binding request (keeps the peer sending).
 +int peer_connection_send_consent(PeerConnection* pc);
++
++// Round trip of the last consent request that was answered, in ms; 0 = none.
++int peer_connection_get_rtt(PeerConnection* pc);
 +
 +// Send an RTCP Receiver Report with the given loss/jitter stats.
 +int peer_connection_send_receiver_report(PeerConnection* pc, uint8_t fraction_lost,

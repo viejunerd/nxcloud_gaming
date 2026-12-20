@@ -51,6 +51,23 @@ struct WheelView {
     std::string label;
 };
 
+// How the connection goes: figures, and a minute of pings.
+struct LinkView {
+    struct Figure {
+        std::string name, value;
+        int level = 3;  // as PlayView::link: what is not well is seen
+    };
+    std::vector<Figure> figures;  // in two columns
+    std::vector<int> pings;       // one a second, the last one now; 0: none
+    std::string about;
+};
+
+// A card with something to be read by a phone.
+struct CodeView {
+    layer::PicturePtr code;  // drawn at its own size
+    std::string title, line, hint;
+};
+
 struct PlayView {
     // The game and the moment
     std::string title, source;  // "xCloud  ·  1440p"
@@ -59,10 +76,12 @@ struct PlayView {
     int battery = -1;  // -1: not known
     bool charging = false;
     int link = 3;      // from 0, awful, to 3, good
+    int ping = 0;      // in ms; 0: not known
+    std::string data;  // how much has come, "1.2 GB"
 
     // Widgets
     bool show_clock = false, show_battery = false, show_time = false,
-         show_link = false, show_pinned = false;
+         show_link = false, show_data = false, show_pinned = false;
     int corner = 0;    // 0 top right, 1 top left, 2 bottom right, 3 bottom left
     int strength = 1;  // how solid they are: 0, 1, 2
     bool has_pinned = false;
@@ -82,6 +101,10 @@ struct PlayView {
     std::vector<MenuRowView> rows;
     int row = 0;
     std::string empty;  // said when there are no rows
+    std::vector<std::pair<std::string, std::string>> keys;  // not the usual ones
+    bool link_tab = false;  // these instead of the rows
+    LinkView link_view;
+    CodeView code;          // over the menu, while there is one
 
     // The wheel
     bool wheel = false;
@@ -102,6 +125,10 @@ struct PlayView {
 // what can be reached, may be null.
 layer::Scene play_scene(const PlayView& view, const gfx::Palette& style,
                         std::vector<OverlayHit>* hits);
+
+// How good a ping is for playing, from 0 to 3.
+int ping_level(int ms);
+constexpr int kPingsKept = 60;
 
 // Rows of the menu on screen, and the first of them with `row` chosen.
 constexpr int kMenuRowsShown = 7;

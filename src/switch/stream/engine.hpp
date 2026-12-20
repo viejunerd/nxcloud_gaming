@@ -174,6 +174,15 @@ public:
         return "";
 #endif
     }
+    float fps() const {
+#ifdef __SWITCH2__
+        return gl_video_.fps();
+#elif defined(__SWITCH__)
+        return dk_video_.fps();
+#else
+        return 0;
+#endif
+    }
     // What is being done to get the stream back, or "". The frame on screen is
     // frozen meanwhile.
     std::string recovering() const { return resuming_ ? status() : ""; }
@@ -198,6 +207,25 @@ public:
     int wait_seconds() const;
     // The connection is losing enough for the player to notice.
     bool weak_link() const { return weak_link_ && !resuming_; }
+    // The figures of the connection, as of the last second.
+    struct Figures {
+        int ping_ms = 0;           // 0: not known yet
+        float mbps = 0, loss = 0;  // loss: percent of the packets
+        uint32_t lost_frames = 0;  // in all, as `bytes`
+        uint64_t bytes = 0;
+        float decode_ms = 0;
+        int buffer_ms = 0;         // sound waiting to be played
+        int seconds = 0;           // since the video began
+    };
+    Figures figures() const {
+        std::lock_guard<std::mutex> lock(figures_mutex_);
+        return figures_;
+    }
+    // The name of Xbox's server; "" for one's own console.
+    std::string server() const {
+        std::lock_guard<std::mutex> lock(figures_mutex_);
+        return server_;
+    }
     // How good it is, from 0 to 3, in the last second.
     int link_level() const {
         return resuming_ ? 0 : weak_link_ ? std::min(1, link_level_.load())
@@ -225,6 +253,8 @@ public:
     void remove_gamepad(int index);
     // False: it could not be sent now, try again with the next frame.
     bool send_touch(const xcloud::TouchEvent& touch);
+    // The same with a mouse: its movement since the last one that was sent.
+    bool send_mouse(const xcloud::MouseEvent& mouse);
     void request_keyframe();
 
     // Player-triggered controller recovery (#61). The player is the only
@@ -307,6 +337,14 @@ private:
     mutable std::mutex status_mutex_;
     std::string status_;
     std::string error_;
+
+    mutable std::mutex figures_mutex_;
+    Figures figures_;
+    std::string server_;
+    uint64_t bytes_before_ = 0;  // what the transports before this one brought
+    uint32_t lost_seen_ = 0;     // of the assembler's count, which starts over
+    std::atomic<uint64_t> audio_bytes_{0};
+    std::atomic<uint32_t> decode_us_{0};  // smoothed
 
     EndpointCredentials cloud_;
     std::string title_id_;

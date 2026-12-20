@@ -49,12 +49,18 @@ XboxAuth::XboxAuth(std::string token_store_path)
 }
 
 void XboxAuth::logout() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    forget_streaming_credentials();
+    has_login_ = false;
     refresh_token_.clear();
     xbox_live_ = {};
     std::remove(store_path_.c_str());
 }
 
 void XboxAuth::set_token_store(std::string path) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    forget_streaming_credentials();
+    has_login_ = false;
     store_path_ = std::move(path);
     refresh_token_.clear();
     xbox_live_ = {};
@@ -63,6 +69,7 @@ void XboxAuth::set_token_store(std::string path) {
 
 void XboxAuth::save_refresh_token(const std::string& token) {
     refresh_token_ = token;
+    has_login_ = !token.empty();
     std::ofstream out(store_path_, std::ios::trunc);
     out << json{{"refresh_token", token}}.dump(2);
 }
@@ -73,9 +80,11 @@ void XboxAuth::load_refresh_token() {
     json data = json::parse(in, nullptr, false);
     if (!data.is_discarded())
         refresh_token_ = data.value("refresh_token", "");
+    has_login_ = !refresh_token_.empty();
 }
 
 DeviceCode XboxAuth::request_device_code() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::string body = std::string("client_id=") + kClientId +
                        "&scope=" + Http::urlencode(kScope);
     json response =
@@ -104,6 +113,7 @@ DeviceCode XboxAuth::request_device_code() {
 }
 
 PollResult XboxAuth::poll_device_code(const DeviceCode& code) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::string body =
         std::string(
             "grant_type=urn:ietf:params:oauth:grant-type:device_code") +
@@ -194,30 +204,45 @@ XboxAuth::XstsToken XboxAuth::xsts_authorize(
 EndpointCredentials XboxAuth::streaming_login(const std::string& gssv_token,
                                               const std::string& offering) {
     json body = {{"token", gssv_token}, {"offeringId", offering}};
-    json response = expect_ok(
+    const HttpResponse answer =
         http_.post("https://" + offering +
                        ".gssv-play-prod.xboxlive.com/v2/login/user",
                    body.dump(),
                    {"Content-Type: application/json",
-                    "x-gssv-client: XboxComBrowser"}),
-        ("streaming login " + offering).c_str());
+                    "x-gssv-client: XboxComBrowser"});
+    json response = expect_ok(answer, ("streaming login " + offering).c_str());
 
     EndpointCredentials credentials;
     credentials.token = response.at("gsToken");
-    for (const json& region :
-         response.at("offeringSettings").value("regions", json::array())) {
-        if (region.value("isDefault", false)) {
-            credentials.host = region.value("baseUri", "");
-            break;
-        }
-    }
-    if (credentials.host.empty())
+    credentials.servers = parse_servers(answer.body);
+    if (!choose_server(credentials.servers, ""))
         throw std::runtime_error("streaming login " + offering +
                                  ": no default region");
     return credentials;
 }
 
-StreamingCredentials XboxAuth::fetch_streaming_credentials() {
+StreamingCredentials XboxAuth::fetch_streaming_credentials(int max_age) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    // Each offering has its own hosts under the same names.
+    auto with_server = [this](StreamingCredentials credentials) {
+        auto choose = [](EndpointCredentials& one, const std::string& wanted) {
+            if (const CloudServer* server = choose_server(one.servers, wanted)) {
+                one.host = server->host;
+                one.server = server->name;
+            }
+        };
+        choose(credentials.home, "");
+        choose(credentials.cloud, server_);
+        if (credentials.cloud_f2p) choose(*credentials.cloud_f2p, server_);
+        return credentials;
+    };
+    unsigned turn;
+    {
+        std::lock_guard<std::mutex> kept_lock(kept_mutex_);
+        const std::time_t age = std::time(nullptr) - kept_at_;
+        if (kept_ && age >= 0 && age < max_age) return with_server(*kept_);
+        turn = kept_turn_;
+    }
     std::string access_token = refresh_user_token();
     std::string user_token = xsts_user_authenticate(access_token);
     const std::string gssv_token =
@@ -238,10 +263,27 @@ StreamingCredentials XboxAuth::fetch_streaming_credentials() {
     } catch (const std::exception&) {
         credentials.cloud_f2p = std::nullopt;
     }
-    return credentials;
+    std::lock_guard<std::mutex> kept_lock(kept_mutex_);
+    if (turn == kept_turn_) {
+        kept_ = credentials;
+        kept_at_ = std::time(nullptr);
+    }
+    return with_server(std::move(credentials));
+}
+
+void XboxAuth::forget_streaming_credentials() {
+    std::lock_guard<std::mutex> lock(kept_mutex_);
+    kept_.reset();
+    ++kept_turn_;
+}
+
+void XboxAuth::set_server(const std::string& name) {
+    std::lock_guard<std::mutex> lock(kept_mutex_);
+    server_ = name;
 }
 
 std::string XboxAuth::fetch_passport_token() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     refresh_user_token();
     if (refresh_token_.empty())
         throw std::runtime_error("not signed in");
@@ -258,6 +300,7 @@ std::string XboxAuth::fetch_passport_token() {
 }
 
 XboxProfile XboxAuth::fetch_profile() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::string access_token = refresh_user_token();
     std::string user_token = xsts_user_authenticate(access_token);
     const XstsToken xbl = xsts_authorize(user_token, "http://xboxlive.com");

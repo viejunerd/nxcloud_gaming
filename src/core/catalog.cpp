@@ -76,6 +76,10 @@ std::vector<Game> fetch_catalog(Http& http, const EndpointCredentials& cloud) {
         Game game;
         game.title_id = title_id;
         game.product_id = details.value("productId", "");
+        // The store leaves it out of many of the big ones. A number or a text.
+        const json number = details.value("xboxTitleId", json());
+        if (number.is_string()) game.xbox_title_id = number;
+        else if (number.is_number_integer()) game.xbox_title_id = number.dump();
         game.owned = details.value("hasEntitlement", false);
         game.max_session_secs = details.value("maxSessionLengthInSeconds", 0);
 

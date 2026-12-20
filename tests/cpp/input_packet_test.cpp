@@ -81,6 +81,11 @@ int main() {
     input.rollback_sequence();
     CHECK(number(input.gamepad_packet(pad, kNow), 2) == 6);
 
+    same("mouse",
+         input.mouse_packet({-12, 34, MouseEvent::Left | MouseEvent::Right}, kNow),
+         "20000700000000000000004a934001f4ffffff22000000"
+         "00000000000000000300");
+
     std::printf("%s\n", failures ? "FAILED" : "input packets OK");
     return failures != 0;
 }

@@ -58,13 +58,16 @@ def used():
                  "kVibrationLabels", "kRegionLabels", "kUpscaleStyleLabels",
                  "kInvertLabels", "kCurveLabels", "kGyroLabels",
                  "kGyroSpeedLabels", "kPadLabels", "kXboxLabels", "kVisionLabels",
-                 "kCornerLabels", "kStrengthLabels"):
+                 "kCornerLabels", "kStrengthLabels", "kMouseLabels"):
         block = between(main, f"const char* {name}[", "};")
         texts |= {join('"%s"' % t) for t in re.findall(r'"([^"]*)"', block)}
     # Over a game: how good the connection is, and the panel's figures
     texts |= set(re.findall(r'"([^"]*)"',
                             between(overlay, "kWords[4] = {", "};")))
     texts |= set(re.findall(r'(?:Icon::\w+|Battery),\s*"([^"]+)"', overlay))
+    # Where Xbox's servers are
+    texts |= set(re.findall(r'\{"\w+", \{"[^"]+", "([^"]+)"\}\}',
+                            read("src/core/cloud_servers.cpp")))
     # The keys of the game, on the loading screen
     texts |= set(re.findall(r'\{\{"[^}]*\}, "([^"]+)"\}',
                             between(loading, "kCombos[] = {", "};")))

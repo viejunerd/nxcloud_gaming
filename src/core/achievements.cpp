@@ -135,4 +135,15 @@ bool fetch_achievements(Http& http, const XboxLiveToken& token,
     return response.ok() && parse_achievements(response.body, list);
 }
 
+std::string guide_url(const std::string& title_id,
+                      const std::string& achievement_id) {
+    auto number = [](const std::string& text) {
+        return !text.empty() &&
+               text.find_first_not_of("0123456789") == std::string::npos;
+    };
+    if (!number(title_id)) return "";
+    return "https://www.trueachievements.com/deeplink/" + title_id +
+           (number(achievement_id) ? "/" + achievement_id : "");
+}
+
 }  // namespace gnx

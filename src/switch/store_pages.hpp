@@ -23,9 +23,10 @@ public:
 
     // Fetches the page unless it is here already; one that failed is tried
     // again. `locale` is the language to have it in, "es-ES". `token` is for the
-    // achievements: with none, they are left out.
+    // achievements: with none, they are left out. `xbox_title_id` is the game's
+    // number if the store does not give it.
     void open(const std::string& product_id, const std::string& locale,
-              const XboxLiveToken& token);
+              const XboxLiveToken& token, const std::string& xbox_title_id);
 
     enum class State { None, Loading, Ready, Failed };
     // The page when it is Ready: good for as long as this object is.
@@ -34,6 +35,9 @@ public:
     // Null until they are here; also when Xbox does not give them.
     std::shared_ptr<const AchievementList> achievements(
         const std::string& product_id, const std::string& locale);
+
+    // Still fetching something: the console has few TLS sessions.
+    bool busy() const { return busy_; }
 
 private:
     struct Entry {
@@ -48,8 +52,9 @@ private:
     std::condition_variable wake_;
     std::unordered_map<std::string, Entry> entries_;  // "es-ES/9NBLGG..."
     std::string wanted_;  // the only one worth fetching: the last opened
+    std::string wanted_id_;
     XboxLiveToken token_;
-    std::atomic<bool> quit_{false};
+    std::atomic<bool> quit_{false}, busy_{false};
     std::thread thread_;
 };
 

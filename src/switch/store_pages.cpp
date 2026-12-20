@@ -16,7 +16,8 @@ StorePages::~StorePages() {
 }
 
 void StorePages::open(const std::string& product_id, const std::string& locale,
-                      const XboxLiveToken& token) {
+                      const XboxLiveToken& token,
+                      const std::string& xbox_title_id) {
     if (product_id.empty()) return;
     const std::string key = locale + "/" + product_id;
     std::lock_guard<std::mutex> lock(mutex_);
@@ -27,6 +28,7 @@ void StorePages::open(const std::string& product_id, const std::string& locale,
     }
     if (entry.state != State::Ready) entry.state = State::Loading;
     wanted_ = key;
+    wanted_id_ = xbox_title_id;
     token_ = token;
     wake_.notify_one();
 }
@@ -53,14 +55,17 @@ void StorePages::worker() {
     Http http;
     http.set_abort_flag(&quit_);
     while (true) {
-        std::string key, xbox_id;
+        std::string key, xbox_id, spare_id;
         XboxLiveToken token;
         bool here = false;
         {
             std::unique_lock<std::mutex> lock(mutex_);
+            busy_ = !wanted_.empty();
             wake_.wait(lock, [&] { return quit_ || !wanted_.empty(); });
             if (quit_) return;
+            busy_ = true;
             key.swap(wanted_);
+            spare_id = wanted_id_;
             token = token_;
             const Entry& entry = entries_[key];
             here = entry.state == State::Ready;
@@ -78,6 +83,7 @@ void StorePages::worker() {
                 // No page: the screen does without it, and opening it asks
                 // again.
             }
+            if (page.xbox_title_id.empty()) page.xbox_title_id = spare_id;
             xbox_id = page.xbox_title_id;
             std::lock_guard<std::mutex> lock(mutex_);
             Entry& entry = entries_[key];
@@ -85,6 +91,7 @@ void StorePages::worker() {
             entry.state = ok ? State::Ready : State::Failed;
             if (!wanted_.empty()) continue;  // another one is open by now
         }
+        if (xbox_id.empty()) xbox_id = spare_id;
         try {
             auto list = std::make_shared<AchievementList>();
             if (!fetch_achievements(http, token, xbox_id, locale, *list))

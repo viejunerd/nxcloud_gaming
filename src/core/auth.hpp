@@ -1,8 +1,13 @@
 #pragma once
 
+#include <atomic>
+#include <ctime>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <vector>
 
+#include "cloud_servers.hpp"
 #include "http.hpp"
 
 namespace gnx {
@@ -24,6 +29,8 @@ enum class PollResult { Pending, Authorized, Expired };
 struct EndpointCredentials {
     std::string host;   // e.g. https://uks.gssv-play-prod.xboxlive.com
     std::string token;  // gsToken bearer
+    std::string server;                // the name of the one `host` is
+    std::vector<CloudServer> servers;  // all there are: the token is good there
 };
 
 struct StreamingCredentials {
@@ -51,11 +58,12 @@ struct XboxLiveToken {
 
 // Microsoft device-code OAuth + Xbox Live token chain + xCloud (GSSV) login.
 // Mirrors the flow used by xbox.com/play and open clients (Greenlight, green-vita).
+// Any thread may ask: the requests wait for one another.
 class XboxAuth {
 public:
     explicit XboxAuth(std::string token_store_path);
 
-    bool has_saved_login() const { return !refresh_token_.empty(); }
+    bool has_saved_login() const { return has_login_; }
     void logout();
 
     // Point at a different token store and reload from it -- used to switch
@@ -73,7 +81,15 @@ public:
 
     // Full chain: refresh -> XSTS user token -> XSTS gssv authorize ->
     // per-offering streaming logins (xhome, xgpuweb, xgpuwebf2p).
-    StreamingCredentials fetch_streaming_credentials();
+    // The last ones do if they are no older than `max_age` seconds: good for
+    // some hours, and these are six requests one after another.
+    StreamingCredentials fetch_streaming_credentials(int max_age = 600);
+    // They did not work, or something they depend on is another now. Never
+    // waits, nor does the next one.
+    void forget_streaming_credentials();
+    // Xbox's server to play in, by its name; "" for the one Xbox chooses. Also
+    // when it has no such server.
+    void set_server(const std::string& name);
 
     XboxProfile fetch_profile();
     // The one fetch_profile() got; good for some hours.
@@ -95,6 +111,15 @@ private:
 
     void save_refresh_token(const std::string& token);
     void load_refresh_token();
+
+    std::recursive_mutex mutex_;  // of the requests and the tokens
+    std::atomic<bool> has_login_{false};
+
+    std::mutex kept_mutex_;  // of these: never held during a request
+    std::optional<StreamingCredentials> kept_;
+    std::time_t kept_at_ = 0;
+    unsigned kept_turn_ = 0;  // what is on its way is of no use any more
+    std::string server_;
 
     Http http_;
     std::string store_path_;

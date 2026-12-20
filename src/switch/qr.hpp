@@ -5,6 +5,7 @@
 #include <string>
 
 #include "gfx.hpp"
+#include "layer.hpp"
 
 namespace gnx {
 
@@ -13,5 +14,9 @@ namespace gnx {
 // screen stays the way in, the QR is only a shortcut.
 void draw_qr(gfx::Gfx& gfx, const std::string& text,
              const SDL_Rect& destination);
+
+// The same for the layer over a game: a square picture of `side` pixels, to be
+// drawn as it is. Null if it does not fit.
+layer::PicturePtr qr_picture(const std::string& text, int side);
 
 }  // namespace gnx

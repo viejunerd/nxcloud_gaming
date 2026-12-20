@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "qrcodegen.h"
@@ -43,6 +44,23 @@ bool encode(const std::string& text) {
 }
 
 }  // namespace
+
+layer::PicturePtr qr_picture(const std::string& text, int side) {
+    if (text.empty() || !encode(text)) return nullptr;
+    const int size = qrcodegen_getSize(g_qr.data());
+    const int scale = side / (size + kQuietZone * 2);
+    if (scale < 1) return nullptr;
+    auto picture = std::make_shared<layer::Picture>();
+    picture->w = picture->h = side;
+    picture->pixels.assign(static_cast<size_t>(side) * side, 0xFFFFFFFF);
+    const int at = (side - size * scale) / 2;
+    for (int y = 0; y < size * scale; ++y)
+        for (int x = 0; x < size * scale; ++x)
+            if (qrcodegen_getModule(g_qr.data(), x / scale, y / scale))
+                picture->pixels[static_cast<size_t>(at + y) * side + at + x] =
+                    0xFF120D0A;  // as draw_qr()'s, RGBA
+    return picture;
+}
 
 void draw_qr(gfx::Gfx& gfx, const std::string& text,
              const SDL_Rect& destination) {

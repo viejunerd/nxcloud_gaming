@@ -11,6 +11,7 @@ namespace gnx {
 struct Game {
     std::string title_id;    // xCloud launch id, e.g. "ASSASSINSCREEDSHADOWS"
     std::string product_id;  // Microsoft Store bigId, for metadata lookup
+    std::string xbox_title_id;  // Xbox's number for the game; may be empty
     std::string name;        // filled by fetch_names()
     std::string box_art_url;
 

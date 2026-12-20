@@ -40,4 +40,9 @@ bool fetch_achievements(Http& http, const XboxLiveToken& token,
                         const std::string& title_id, const std::string& locale,
                         AchievementList& list);
 
+// Its guide in TrueAchievements, or the game's with no `achievement_id`. Empty
+// if the game's number is not known.
+std::string guide_url(const std::string& title_id,
+                      const std::string& achievement_id);
+
 }  // namespace gnx

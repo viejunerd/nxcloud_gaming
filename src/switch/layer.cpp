@@ -156,6 +156,11 @@ const char* path_of(Icon icon) {
         case Icon::Menu: return "M4 7L20 7M4 12L20 12M4 17L20 17";
         case Icon::Wheel:
             return "O12 12 9O12 12 3M12 3L12 9M12 15L12 21M3 12L9 12M15 12L21 12";
+        case Icon::Mouse:
+            return "M12 3L15.5 4.4L17 8L17 16L15.5 19.6L12 21L8.5 19.6L7 16L7 8"
+                   "L8.5 4.4L12 3M12 6.5L12 10.5";
+        case Icon::Data:
+            return "M12 3.5L12 15M7.5 10.5L12 15L16.5 10.5M4.5 20L19.5 20";
         case Icon::Back: return "M10 6L4 12L10 18M4 12L20 12";
         case Icon::Person: return "O12 8 4M4.5 20.5L6 16L9 14.2L15 14.2L18 16L19.5 20.5";
         case Icon::Widgets:

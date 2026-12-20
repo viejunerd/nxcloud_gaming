@@ -72,6 +72,11 @@ int main() {
         CHECK(newly_unlocked(now, now).empty());
         CHECK(newly_unlocked({}, now).empty());
     }
+    const std::string site = "https://www.trueachievements.com/deeplink/";
+    CHECK(guide_url("1234567", "12") == site + "1234567/12");
+    CHECK(guide_url("1234567", "") == site + "1234567");
+    CHECK(guide_url("1234567", "a/b") == site + "1234567");
+    CHECK(guide_url("", "12").empty() && guide_url("x?y", "12").empty());
     std::printf(failures ? "%d failed\n" : "achievements OK\n", failures);
     return failures != 0;
 }
