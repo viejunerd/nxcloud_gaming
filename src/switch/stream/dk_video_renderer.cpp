@@ -6,7 +6,6 @@
 
 #define SDL_MAIN_HANDLED
 #include <SDL2/SDL.h>
-#include <SDL2/SDL_ttf.h>
 
 #include <algorithm>
 #include <array>
@@ -34,7 +33,10 @@ constexpr uint32_t kUniformOff = 0x000;   // Transformation UBO (256B aligned)
 constexpr uint32_t kSamplerOff = 0x100;   // sampler descriptor set
 constexpr uint32_t kImageOff = 0x200;     // image descriptor set (luma, chroma)
 constexpr uint32_t kVtxOff = 0x300;       // quad vertex buffer
-constexpr uint32_t kHudVtxOff = 0x380;    // HUD overlay corner quad
+
+// A row of the layer; the GPU wants them at multiples of 256 bytes.
+constexpr uint32_t kLayerStride = layer::kWidth * 4;
+static_assert(kLayerStride % 256 == 0);
 
 struct Vertex {
     float position[3];
@@ -47,15 +49,6 @@ constexpr Vertex kQuad[] = {
     {{-1.0f, -1.0f, 0.0f}, {0.0f, 1.0f}},
     {{+1.0f, -1.0f, 0.0f}, {1.0f, 1.0f}},
     {{+1.0f, +1.0f, 0.0f}, {1.0f, 0.0f}},
-};
-
-// Top-left HUD overlay quad (deko3d clip space, UV top-left). Its aspect matches
-// the 512x160 HUD texture on a 16:9 output so the stats text isn't stretched.
-constexpr Vertex kHudQuad[] = {
-    {{-0.98f, +0.98f, 0.0f}, {0.0f, 0.0f}},
-    {{-0.98f, +0.66f, 0.0f}, {0.0f, 1.0f}},
-    {{-0.40f, +0.66f, 0.0f}, {1.0f, 1.0f}},
-    {{-0.40f, +0.98f, 0.0f}, {1.0f, 0.0f}},
 };
 
 // std140 layout for: mat3 yuvmat; vec3 offset; vec4 uv_data;
@@ -233,8 +226,6 @@ bool DkVideoRenderer::init() {
 
     // Vertex buffer (static).
     std::memcpy(static_cast<uint8_t*>(data_cpu_) + kVtxOff, kQuad, sizeof(kQuad));
-    std::memcpy(static_cast<uint8_t*>(data_cpu_) + kHudVtxOff, kHudQuad,
-                sizeof(kHudQuad));
 
     // Sampler descriptor (linear, clamp to edge). Written into the descriptor
     // set from the command buffer each frame (canonical deko3d pattern).
@@ -246,25 +237,21 @@ bool DkVideoRenderer::init() {
     sdesc.initialize(sampler);
     sampler_desc_ = sdesc;
 
-    // --- Debug HUD text texture (stage 1): a pitch-linear RGBA surface we
-    // compose on the CPU (panel background + stats) and sample in the overlay
-    // pass. Pitch-linear lets the CPU write pixels straight into the memblock
-    // (no staging copy), the same trick the linear video path uses. ---
-    hud_pixels_.assign(kHudTexW * kHudTexH, 0);
-    hud_text_cache_.clear();
+    // --- The app's layer: a pitch-linear RGBA surface. Pitch-linear lets the
+    // CPU write the pixels straight into the memblock (no staging copy), the
+    // same trick the linear video path uses. ---
     fps_tick_ = 0;
     fps_frames_ = 0;
     fps_last_data_ = nullptr;
     net_valid_ = false;  // don't show the previous stream's numbers
     {
-        uint32_t stride = kHudTexW * 4;
         dk::ImageLayout hud_layout;
         dk::ImageLayoutMaker{dev_}
             .setFlags(DkImageFlags_UsageLoadStore | DkImageFlags_Usage2DEngine |
                       DkImageFlags_PitchLinear)
             .setFormat(DkImageFormat_RGBA8_Unorm)
-            .setDimensions(kHudTexW, kHudTexH)
-            .setPitchStride(stride)
+            .setDimensions(layer::kWidth, layer::kHeight)
+            .setPitchStride(kLayerStride)
             .initialize(hud_layout);
         uint32_t sz = (hud_layout.getSize() + 0xFFF) & ~0xFFFu;
         hud_memblock_ = dk::MemBlockMaker{dev_, sz}
@@ -275,17 +262,9 @@ bool DkVideoRenderer::init() {
         hud_cpu_ = hud_memblock_.getCpuAddr();
         hud_image_.initialize(hud_layout, hud_memblock_, 0);
         hud_desc_.initialize(hud_image_);
+        if (layer_) layer_->forget();  // it is to be written whole
     }
-    // System shared font (pl was initialized in main). A null font falls back to
-    // a panel with no text -- still proves the overlay, and never crashes.
-    if (!hud_font_) {
-        PlFontData fd;
-        if (R_SUCCEEDED(plGetSharedFontByType(&fd, PlSharedFontType_Standard))) {
-            SDL_RWops* rw = SDL_RWFromConstMem(fd.address, fd.size);
-            if (rw) hud_font_ = TTF_OpenFontRW(rw, 1, 28);
-        }
-        if (!hud_font_) logf("deko3d: HUD font unavailable (panel only)");
-    }
+    transform_dirty_ = true;
 
     initialized_ = true;
     logf("deko3d: initialized (fb %ux%u, %u framebuffers)", fb_width_, fb_height_,
@@ -295,10 +274,6 @@ bool DkVideoRenderer::init() {
 
 void DkVideoRenderer::shutdown() {
     if (dev_ && queue_) queue_.waitIdle();
-    if (hud_font_) {
-        TTF_CloseFont(hud_font_);  // also frees the RWops (opened with freesrc=1)
-        hud_font_ = nullptr;
-    }
     mappings_.clear();
     current_mapping_ = -1;
     swapchain_ = nullptr;
@@ -391,15 +366,17 @@ void DkVideoRenderer::update_transform(AVFrame* frame) {
     transform_dirty_ = false;
 
     Transformation t{};
-    const float* m = color_matrix(space, full);
+    float m[9];
+    std::copy_n(color_matrix(space, full), 9, m);
+    t.offset[0] = full ? 0.0f : 16.0f / 255.0f;
+    t.offset[1] = 128.0f / 255.0f;
+    t.offset[2] = 128.0f / 255.0f;
+    apply_look(look_, m, t.offset);
     for (int i = 0; i < 3; ++i) {
         t.yuvmat_col0[i] = m[i];
         t.yuvmat_col1[i] = m[3 + i];
         t.yuvmat_col2[i] = m[6 + i];
     }
-    t.offset[0] = full ? 0.0f : 16.0f / 255.0f;
-    t.offset[1] = 128.0f / 255.0f;
-    t.offset[2] = 128.0f / 255.0f;
     // Crop the aligned surface to the visible area: uv = vTex * (vis/aligned).
     // The luma and chroma ratios are identical (chroma dims are exactly half),
     // so one scale serves both planes.
@@ -471,107 +448,36 @@ DkVideoRenderer::FrameMapping* DkVideoRenderer::map_frame(AVFrame* frame,
     return &mappings_.back();
 }
 
-void DkVideoRenderer::blit_text(const char* s, int x, int y) {
-    if (!hud_font_ || !s || !*s) return;
-    SDL_Color white{255, 255, 255, 255};
-    SDL_Surface* surf = TTF_RenderUTF8_Blended(hud_font_, s, white);
-    if (!surf) return;
-    SDL_LockSurface(surf);
-    int bpp = surf->format->BytesPerPixel;
-    for (int j = 0; j < surf->h; ++j) {
-        int ty = y + j;
-        if (ty < 0 || ty >= static_cast<int>(kHudTexH)) continue;
-        auto* rowp = static_cast<uint8_t*>(surf->pixels) + j * surf->pitch;
-        for (int i = 0; i < surf->w; ++i) {
-            int tx = x + i;
-            if (tx < 0 || tx >= static_cast<int>(kHudTexW)) continue;
-            uint32_t p = 0;
-            std::memcpy(&p, rowp + i * bpp, bpp < 4 ? bpp : 4);
-            uint8_t r, g, b, a;
-            SDL_GetRGBA(p, surf->format, &r, &g, &b, &a);
-            if (a == 0) continue;
-            uint32_t& dst = hud_pixels_[ty * kHudTexW + tx];
-            uint8_t dr = dst & 0xFF, dg = (dst >> 8) & 0xFF,
-                    db = (dst >> 16) & 0xFF, da = (dst >> 24) & 0xFF;
-            float af = a / 255.0f, ia = 1.0f - af;
-            uint8_t nr = static_cast<uint8_t>(r * af + dr * ia);
-            uint8_t ng = static_cast<uint8_t>(g * af + dg * ia);
-            uint8_t nb = static_cast<uint8_t>(b * af + db * ia);
-            uint8_t na = static_cast<uint8_t>(a + da * ia);
-            dst = nr | (ng << 8) | (nb << 16) | (static_cast<uint32_t>(na) << 24);
-        }
-    }
-    SDL_UnlockSurface(surf);
-    SDL_FreeSurface(surf);
-}
-
-void DkVideoRenderer::rasterize_hud() {
-    // deko3d RGBA8_Unorm byte order is R,G,B,A -> pack little-endian. Fill the
-    // panel background (black, ~0.55 alpha), then composite the white text.
-    const uint32_t bg = static_cast<uint32_t>(140) << 24;
-    std::fill(hud_pixels_.begin(), hud_pixels_.end(), bg);
-    if (hud_font_) {
-        int y = 8;
-        int skip = TTF_FontLineSkip(hud_font_);
-        size_t start = 0;
-        while (start <= hud_text_cache_.size()) {
-            size_t nl = hud_text_cache_.find('\n', start);
-            std::string line = hud_text_cache_.substr(
-                start, nl == std::string::npos ? std::string::npos : nl - start);
-            blit_text(line.c_str(), 12, y);
-            y += skip;
-            if (nl == std::string::npos) break;
-            start = nl + 1;
-        }
-    }
-    if (hud_cpu_)
-        std::memcpy(hud_cpu_, hud_pixels_.data(), hud_pixels_.size() * 4);
-}
-
-void DkVideoRenderer::update_hud(AVFrame* frame) {
-    uint64_t now = armGetSystemTick();
-    uint64_t freq = armGetSystemTickFreq();
+// Distinct source frames a second, not presents: the renderer presents the held
+// frame again on every tick, so counting passes would read 60 even for a 30 fps
+// source. A newly decoded frame carries a new surface in data[0].
+void DkVideoRenderer::count_frame(AVFrame* frame) {
+    const uint64_t now = armGetSystemTick(), freq = armGetSystemTickFreq();
     if (fps_tick_ == 0) fps_tick_ = now;
-    // Count distinct source frames, not present ticks: the renderer re-presents
-    // the held frame every ~60 Hz tick, so counting render passes would read ~60
-    // even for a 30 fps source. A newly decoded frame carries a new surface in
-    // data[0]; a re-presented frame keeps the previous pointer.
     if (frame->data[0] != fps_last_data_) {
         ++fps_frames_;
         fps_last_data_ = frame->data[0];
     }
-    uint64_t dt = now - fps_tick_;
-    if (dt >= freq / 2) {  // recompute FPS over ~0.5 s windows
-        fps_ = static_cast<float>(fps_frames_) * static_cast<float>(freq) /
-               static_cast<float>(dt);
-        fps_frames_ = 0;
-        fps_tick_ = now;
-    }
-    char buf[160];
-    if (net_valid_.load(std::memory_order_relaxed)) {
-        std::snprintf(buf, sizeof(buf),
-                      "%dx%d\n%.0f fps  %.1f Mbps\nloss %.1f%%  buf %dms",
-                      frame->width, frame->height, fps_,
-                      net_mbps_.load(std::memory_order_relaxed),
+    const uint64_t dt = now - fps_tick_;
+    if (dt < freq / 2) return;  // over ~0.5 s windows
+    fps_ = static_cast<float>(fps_frames_) * static_cast<float>(freq) /
+           static_cast<float>(dt);
+    fps_frames_ = 0;
+    fps_tick_ = now;
+}
+
+std::string DkVideoRenderer::stats_text() const {
+    char text[160];
+    if (net_valid_.load(std::memory_order_relaxed))
+        std::snprintf(text, sizeof(text),
+                      "%dx%d\n%.0f fps  %.1f Mbps\nloss %.1f%%  buf %dms", frame_w_,
+                      frame_h_, fps_, net_mbps_.load(std::memory_order_relaxed),
                       net_loss_.load(std::memory_order_relaxed),
                       net_buffer_ms_.load(std::memory_order_relaxed));
-    } else {
-        std::snprintf(buf, sizeof(buf), "%dx%d\n%.0f fps", frame->width,
-                      frame->height, fps_);
-    }
-    // The reconnect notice leads; the stats join it only when the debug HUD
-    // is actually on -- a notice alone must not drag the whole HUD in.
-    std::string text;
-    if (notice_on_.load(std::memory_order_relaxed)) {
-        std::lock_guard<std::mutex> lock(notice_mutex_);
-        text = notice_;
-        if (hud_enabled_) text += std::string("\n") + buf;
-    } else {
-        text = buf;
-    }
-    if (hud_text_cache_ == text) return;  // unchanged -> keep current texture
-    hud_text_cache_ = text;
-    rasterize_hud();
+    else
+        std::snprintf(text, sizeof(text), "%dx%d\n%.0f fps", frame_w_, frame_h_,
+                      fps_);
+    return text;
 }
 
 bool DkVideoRenderer::render(AVFrame* frame) {
@@ -625,10 +531,19 @@ bool DkVideoRenderer::render(AVFrame* frame) {
     FrameMapping* fm = map_frame(frame, base, handle, size);
     if (!fm) return false;
 
-    // Recompute HUD stats + re-rasterize the text texture now, while the GPU is
-    // idle (render() ends with waitIdle) and before we record any commands.
-    if (hud_enabled_ || notice_on_.load(std::memory_order_relaxed))
-        update_hud(frame);
+    count_frame(frame);
+    // The layer's changes are copied now, while the GPU is idle (render() ends
+    // with waitIdle) and before we record any commands.
+    if (layer_ && hud_cpu_)
+        layer_->fetch([this](const std::uint32_t* pixels,
+                             const SDL_Rect& changed) {
+            auto* to = static_cast<std::uint8_t*>(hud_cpu_);
+            for (int y = changed.y; y < changed.y + changed.h; ++y)
+                std::memcpy(to + y * kLayerStride + changed.x * 4,
+                            pixels + static_cast<size_t>(y) * layer::kWidth +
+                                changed.x,
+                            static_cast<size_t>(changed.w) * 4);
+        });
 
     int slot = queue_.acquireImage(swapchain_);
 
@@ -643,14 +558,15 @@ bool DkVideoRenderer::render(AVFrame* frame) {
                      sizeof(DkImageDescriptor));
     cmdbuf_.pushData(data_gpu_ + kImageOff + sizeof(DkImageDescriptor),
                      &fm->chroma_desc, sizeof(DkImageDescriptor));
-    // Image descriptor #2 = the HUD text texture (sampled by the overlay pass).
+    // Image descriptor #2 = the app's layer (sampled by the overlay pass).
     cmdbuf_.pushData(data_gpu_ + kImageOff + 2 * sizeof(DkImageDescriptor),
                      &hud_desc_, sizeof(DkImageDescriptor));
 
     dk::ImageView view{framebuffers_[slot]};
     cmdbuf_.bindRenderTargets({&view});
-    cmdbuf_.setViewports(0, {{0.0f, 0.0f, (float)fb_width_, (float)fb_height_,
-                              0.0f, 1.0f}});
+    const float scale = static_cast<float>(fb_height_) / layer::kHeight;
+    cmdbuf_.setViewports(0, {{place_.x * scale, place_.y * scale,
+                              place_.w * scale, place_.h * scale, 0.0f, 1.0f}});
     cmdbuf_.setScissors(0, {{0, 0, fb_width_, fb_height_}});
     cmdbuf_.clearColor(0, DkColorMask_RGBA, 0.0f, 0.0f, 0.0f, 1.0f);
 
@@ -688,26 +604,26 @@ bool DkVideoRenderer::render(AVFrame* frame) {
 
     cmdbuf_.draw(DkPrimitive_Quads, 4, 1, 0, 0);
 
-    // --- HUD overlay pass (stage 1): sample the rasterized stats texture and
-    // alpha-blend it over the video, top-left. Reuses the video vertex shader;
-    // hud_fsh_ samples image descriptor #2 through sampler #0. Gated by the
-    // "Debug HUD" setting, or forced on while a reconnect notice is showing.
-    if (hud_enabled_ || notice_on_.load(std::memory_order_relaxed)) {
-        dk::BlendState hud_blend;
-        hud_blend.setColorBlendOp(DkBlendOp_Add);
-        hud_blend.setSrcColorBlendFactor(DkBlendFactor_SrcAlpha);
-        hud_blend.setDstColorBlendFactor(DkBlendFactor_InvSrcAlpha);
-        hud_blend.setAlphaBlendOp(DkBlendOp_Add);
-        hud_blend.setSrcAlphaBlendFactor(DkBlendFactor_One);
-        hud_blend.setDstAlphaBlendFactor(DkBlendFactor_InvSrcAlpha);
-        dk::ColorState hud_color;
-        hud_color.setBlendEnable(0, true);
-        cmdbuf_.bindBlendStates(0, {hud_blend});
-        cmdbuf_.bindColorState(hud_color);
+    // --- The app's layer, over all of the screen: the same quad, with colours
+    // that come multiplied by their alpha. hud_fsh_ samples image descriptor #2
+    // through sampler #0.
+    if (layer_ && layer_->visible()) {
+        dk::BlendState blend;
+        blend.setColorBlendOp(DkBlendOp_Add);
+        blend.setSrcColorBlendFactor(DkBlendFactor_One);
+        blend.setDstColorBlendFactor(DkBlendFactor_InvSrcAlpha);
+        blend.setAlphaBlendOp(DkBlendOp_Add);
+        blend.setSrcAlphaBlendFactor(DkBlendFactor_One);
+        blend.setDstAlphaBlendFactor(DkBlendFactor_InvSrcAlpha);
+        dk::ColorState layered;
+        layered.setBlendEnable(0, true);
+        cmdbuf_.setViewports(0, {{0.0f, 0.0f, (float)fb_width_,
+                                  (float)fb_height_, 0.0f, 1.0f}});
+        cmdbuf_.bindBlendStates(0, {blend});
+        cmdbuf_.bindColorState(layered);
         cmdbuf_.bindShaders(DkStageFlag_GraphicsMask,
                             {&vertex_shader_, &hud_fsh_});
         cmdbuf_.bindTextures(DkStage_Fragment, 0, {dkMakeTextureHandle(2, 0)});
-        cmdbuf_.bindVtxBuffer(0, data_gpu_ + kHudVtxOff, sizeof(kHudQuad));
         cmdbuf_.draw(DkPrimitive_Quads, 4, 1, 0, 0);
     }
 

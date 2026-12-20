@@ -41,6 +41,21 @@ What is in neither green-nx nor its Switch 2 port, besides the styles above,
 which come with their engine from
 [nx2-flow](https://github.com/Olmectron/nx2-flow).
 
+**Over the game, without leaving it.** A wheel of shortcuts, a panel that puts
+the achievements, the clock and the battery around a smaller game, and a menu
+with the picture, the controls, the widgets and the achievements.
+
+![The wheel, the panel and the menu over the game](docs/screenshots/playing.webp)
+
+| | |
+| --- | --- |
+| ![Shortcuts wheel](docs/screenshots/wheel.jpg) **Shortcuts wheel** (hold ZL + ZR + right, right stick, let go) | ![Panel](docs/screenshots/panel.jpg) **Panel**: the game a little smaller, the rest around it |
+| ![Menu over the game](docs/screenshots/menu.jpg) **Menu over the game** (ZL + ZR + down) | ![Achievements in the menu](docs/screenshots/menu-achievements.jpg) **The achievements, while you play**: A pins one |
+| ![Widgets and the pinned achievement](docs/screenshots/widgets.jpg) **Small widgets** in a corner, and the pinned achievement | ![Achievement unlocked](docs/screenshots/achievement-unlocked.jpg) **Notice** when you unlock an achievement |
+| ![Picture of one game](docs/screenshots/menu-picture.jpg) **Picture of each game**: brightness, contrast, saturation and colour blindness | ![Controls profile](docs/screenshots/controls-profile.jpg) **Controls profiles**, ready-made or your own |
+| ![Captures](docs/screenshots/captures.jpg) **Captures** of each game: clean screenshots and 30-second clips | ![Turbo and two buttons at once](docs/screenshots/buttons.jpg) **Your own buttons**, with turbo and two at once |
+| ![Continue when opening](docs/screenshots/continue.jpg) **Straight back** to where you left it | ![Weak connection](docs/screenshots/weak.jpg) **Weak connection notice**, here with the debug HUD |
+
 **A loading screen worth looking at.** The game's pictures and its case, the
 achievements nearest to you and the last you got, and each step of the
 connection with the time it usually takes. It wears the colours of the style in
@@ -52,9 +67,7 @@ use.
 | --- | --- |
 | ![Game page](docs/screenshots/game-page.jpg) **Fuller game pages**: pictures, price, time played and achievements | ![Achievements](docs/screenshots/achievements.jpg) **Achievements**, with the date and how far along the others are |
 | ![Browse tab](docs/screenshots/browse.jpg) **Browse tab**: the whole catalog | ![Sort and filter](docs/screenshots/filters.jpg) **Sort & filter**, and save the search |
-| ![Menu over the game](docs/screenshots/menu.jpg) **Menu over the game** (ZL + ZR + down) | ![Mouse pointer](docs/screenshots/mouse.jpg) **Mouse in the menus** (Joy-Con 2, Switch 2) |
-| ![Change buttons](docs/screenshots/buttons.jpg) **Your own buttons** | ![Settings of one game](docs/screenshots/settings-game.jpg) **Settings of each game**, here with gyro aiming |
-| ![Settings of the TV](docs/screenshots/settings-upscale.jpg) **TV and handheld** with settings of their own | ![Weak connection](docs/screenshots/weak.jpg) **Weak connection notice** |
+| ![Settings of the TV](docs/screenshots/settings-upscale.jpg) **TV and handheld** with settings of their own | ![Mouse pointer](docs/screenshots/mouse.jpg) **Mouse in the menus** (Joy-Con 2, Switch 2) |
 
 **Upscaling up to 4K** (Switch 2), with AMD FSR 1. A piece of a 1080p picture
 taken to 2160p; open it to see it whole:
@@ -63,8 +76,9 @@ taken to 2160p; open it to see it whole:
 
 <sub>These are drawn on a computer by the app's own code, not captured on a
 console. The catalog, covers and pictures are the Microsoft store's, and belong
-to their owners; the achievements and the time played are made up, and the game
-behind the menu and the upscaling is one of the store's pictures.</sub>
+to their owners; the achievements, the captures and the time played are made up,
+and the game behind the menu and the upscaling is one of the store's
+pictures.</sub>
 
 ## Features
 
@@ -107,9 +121,29 @@ behind the menu and the upscaling is one of the store's pictures.</sub>
   over the game): AMD FSR 1 to 1080p, 1440p or 2160p, sharpened by *Sharpness*.
   Its *Textured* style keeps the grain of wood, stone and cloth.
   It is for a 1440p or 4K TV; the handheld screen is 1080p.
-- **Menu over the game** (**ZL + ZR + down**): volume, upscaling, sharpness,
-  gyro, vibration, button layout, debug HUD and the Xbox button, with the time
-  and the battery.
+- **Menu over the game** (**ZL + ZR + down**) in five sections: the game, its
+  picture and sound, the controls, the widgets and the achievements.
+- **Shortcuts wheel** (hold **ZL + ZR + right**, or any button you give it):
+  panel, screenshot, last 30 seconds, volume, menu, Xbox button and leaving.
+- **Panel**: the game a little smaller, with your achievements, the clock, the
+  battery, the time played and the connection around it.
+- **Widgets** over the game, each on its own, all off by default: clock,
+  battery, time played and connection, in the corner and strength you like.
+- **One achievement pinned** over the game, with how far along it is, and a
+  **notice** when you unlock one. Xbox is asked once a minute.
+- **Clean screenshots**, without menus, at the size the video comes in, and the
+  **last 30 seconds** as an MP4 with sound, untouched (*Keep the last 30
+  seconds* has to be on; nothing is written until you ask). They are on the
+  game's page (**L**), behind its loading screen, and in
+  `sdmc:/switch/nxcloud-gaming/captures/`. Clips are watched on a computer or a
+  phone.
+- **Picture of each game**: brightness, contrast, saturation and three
+  corrections for colour blindness.
+- **Controls profiles**: standard, shooter, racing and left-handed, or your own
+  with a name, for all games or for one.
+- **Turbo**, and **two buttons with one press**, in *Change buttons*.
+- **Continue when opening**: the app offers the last game as it opens, and **A**
+  takes you straight into it (it can be turned off in Settings).
 - **Up to four players**: the controllers paired with the console as players 2,
   3 and 4 play too, in games that allow it. Only the first one vibrates.
 - **Touch in games** (experimental, off by default, in Settings): one finger on
@@ -159,12 +193,14 @@ behind the menu and the upscaling is one of the store's pictures.</sub>
 | --- | --- |
 | Library | Left stick / d-pad move (hold to scroll) · **A** open · **X** favorite · **Y** search · **L** / **R** tabs · **-** sort & filter · **left stick press** random game · **ZR** refresh · **ZL** settings · **+** exit |
 | Styles | Press the **right stick** for the next style · right stick turns the selected case · touch works everywhere |
-| Game page | D-pad buttons and screenshots · **A** select · **X** favorite · **Y** full description · **R** achievements · **-** its settings · **B** back |
+| Game page | D-pad buttons and screenshots · **A** select · **X** favorite · **Y** full description · **R** achievements · **L** captures · **-** its settings · **B** back |
 | Sort & filter | D-pad move · **A** pick · **X** clear filters · **B** back |
 | Settings | Style, colours & fonts, language, stream quality, button layout and the rest · **◀ ▶** change · **A** open |
 | Mouse (Switch 2) | A Joy-Con 2 on its edge: **R** / **ZR** click (**L** / **ZL** on the left one) · its stick scrolls · any other button puts the pointer away |
-| In stream | Xbox controls mapped from the Switch pad · hold **-** + **+** to quit · **ZL + ZR + down** menu · **ZL + ZR + up** controller recovery · **ZL + ZR + -** debug HUD |
-| Menu over the game | D-pad up and down choose · **◀ ▶** change · **A** do it · **B** back to the game |
+| In stream | Xbox controls mapped from the Switch pad · hold **-** + **+** to quit · **ZL + ZR + down** menu · hold **ZL + ZR + right** shortcuts wheel · **ZL + ZR + up** controller recovery · **ZL + ZR + -** debug HUD |
+| Menu over the game | **L** / **R** section · d-pad up and down choose · **◀ ▶** change · **A** do it, or pin an achievement · **B** back to the game · touch works too |
+| Shortcuts wheel | Right stick points · let go to do it · let go in the middle for nothing |
+| Change buttons | **◀ ▶** change · **A** turbo · **ZL** / **ZR** second button · **X** as it was · **Y** all as they were · **B** back |
 
 ## Styles
 

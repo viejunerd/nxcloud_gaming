@@ -2,10 +2,12 @@
 
 #include <SDL2/SDL.h>
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstdio>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -13,10 +15,14 @@
 #include <vector>
 
 #include "../../core/auth.hpp"
+#include "../../core/clip.hpp"
 #include "../../core/link_watch.hpp"
 #include "../../core/session.hpp"
 #include "../../core/xcloud_protocol.hpp"
+#include "../layer.hpp"
+#include "../play_overlay.hpp"
 #include "audio_player.hpp"
+#include "decoded_frame.hpp"
 #include "video_decoder.hpp"
 #include "video_jitter.hpp"
 #ifdef __SWITCH2__
@@ -127,20 +133,62 @@ public:
     // told when the stream begins.
     void set_touch(bool enabled) { touch_ = enabled; }
 
-    // A few short lines over the video, where notices go ("" = none). A
-    // reconnect notice goes before it. Render thread.
-    void set_overlay(const std::string& text) { overlay_ = text; }
-
-    // Draw the on-screen debug HUD overlay while streaming. Forwarded live so
-    // the in-stream combo can flip it mid-session, not just before start().
-    void set_debug_hud(bool enabled) {
-        debug_hud_ = enabled;
+    // What the app draws over the video, where the video goes, and its colours.
+    // The layer has to outlive the stream. Render thread.
+    void set_layer(layer::Layer* layer) {
 #ifdef __SWITCH2__
-        gl_video_.set_hud_enabled(enabled);
+        gl_video_.set_layer(layer);
 #elif defined(__SWITCH__)
-        dk_video_.set_hud_enabled(enabled);
+        dk_video_.set_layer(layer);
+#else
+        (void)layer;
 #endif
     }
+    void set_place(const VideoPlace& place) {
+#ifdef __SWITCH2__
+        gl_video_.set_place(place);
+#elif defined(__SWITCH__)
+        dk_video_.set_place(place);
+#else
+        (void)place;
+#endif
+    }
+    void set_look(const PictureLook& look) {
+#ifdef __SWITCH2__
+        gl_video_.set_look(look);
+#elif defined(__SWITCH__)
+        dk_video_.set_look(look);
+#else
+        (void)look;
+#endif
+    }
+
+    // The live figures (size, frames, bitrate, loss), in a few lines. Render
+    // thread.
+    std::string stats_text() const {
+#ifdef __SWITCH2__
+        return gl_video_.stats_text();
+#elif defined(__SWITCH__)
+        return dk_video_.stats_text();
+#else
+        return "";
+#endif
+    }
+    // What is being done to get the stream back, or "". The frame on screen is
+    // frozen meanwhile.
+    std::string recovering() const { return resuming_ ? status() : ""; }
+
+    // The frame on screen, for another thread to ask for its pixels: that can
+    // take a while. Empty: there is none. Render thread.
+    using FrameSource = std::function<std::shared_ptr<const Switch2Frame>()>;
+    FrameSource grab_frame();
+
+    // Keeping the last `seconds` of what arrives, to save them (clip.hpp). It
+    // goes on from one stream to the next; `most` is in bytes.
+    void keep_clips(int seconds, size_t most) { clips_.start(seconds, most); }
+    void drop_clips() { clips_.stop(); }
+    bool keeps_clips() const { return clips_.running(); }
+    Clip take_clip() const { return clips_.take(); }
 
     EngineState state() const { return state_; }
     std::string status() const;
@@ -150,6 +198,11 @@ public:
     int wait_seconds() const;
     // The connection is losing enough for the player to notice.
     bool weak_link() const { return weak_link_ && !resuming_; }
+    // How good it is, from 0 to 3, in the last second.
+    int link_level() const {
+        return resuming_ ? 0 : weak_link_ ? std::min(1, link_level_.load())
+                                          : link_level_.load();
+    }
 
     // Render-thread pump: decodes queued video. On Switch it presents each
     // frame through the deko3d renderer (returns nullptr); on PC it returns the
@@ -264,7 +317,6 @@ private:
     float audio_gain_ = 1.0f;       // forwarded to AudioPlayer::set_gain
     VideoPacing pacing_ = VideoPacing::Steady;  // set before start()
     bool touch_ = false;
-    std::string overlay_;
     int sharpness_ = 0;  // 0=Off..3=High, forwarded to DkVideoRenderer
 public:
     void log(const std::string& line);  // also used by the libpeer log sink
@@ -296,6 +348,7 @@ private:
     std::atomic<bool> resuming_{false};
     std::atomic<Uint64> queue_end_{0};  // tick; 0 = not in a queue
     std::atomic<bool> weak_link_{false};
+    std::atomic<int> link_level_{3};
     // The console could not decode the 1440p it was sent: ask for less.
     std::atomic<bool> qhd_failed_{false};
     // Bumped by rearm_for_resume() under video_mutex_. An AU popped from the
@@ -364,6 +417,7 @@ private:
     DkVideoRenderer dk_video_;  // render-thread: zero-copy NVTEGRA -> display
 #endif
     VideoJitterBuffer jitter_;  // worker-thread only (RTP -> access units)
+    ClipBuffer clips_;
     AudioPlayer audio_;
     std::mutex video_mutex_;
     std::condition_variable video_cv_;  // wakes decode_loop when an AU arrives
@@ -432,7 +486,6 @@ private:
     // pump_video), in SDL performance-counter ticks: millisecond deadlines
     // quantized to an uneven 16/17 ms grid; the counter keeps the fraction.
     double next_present_counter_ = 0;
-    bool debug_hud_ = false;                // draw the debug HUD overlay
     std::atomic<Uint64> last_keyframe_req_{0};
     std::atomic<uint32_t> pli_sent_{0};  // RTCP PLI keyframe requests
 

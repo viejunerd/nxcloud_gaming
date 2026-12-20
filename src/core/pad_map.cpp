@@ -13,7 +13,7 @@ const char* const kPadButtonNames[kPadButtons] = {
 
 const char* const kXboxButtonNames[kXboxButtons] = {
     "A", "B", "X", "Y", "LB", "RB", "LT", "RT", "Menu", "View", "LS", "RS",
-    "Up", "Down", "Left", "Right", "Nothing"};
+    "Up", "Down", "Left", "Right", "Nothing", "Wheel"};
 
 namespace {
 
@@ -61,7 +61,8 @@ void press(xcloud::GamepadFrame& frame, XboxButton button) {
         case XboxButton::Down: frame.dpad_down = true; break;
         case XboxButton::Left: frame.dpad_left = true; break;
         case XboxButton::Right: frame.dpad_right = true; break;
-        case XboxButton::Nothing: break;
+        case XboxButton::Nothing:
+        case XboxButton::Wheel: break;
     }
 }
 
@@ -98,6 +99,17 @@ bool take_nexus(std::uint32_t& buttons, int player, int mode,
     return pressed && now - since[p] >= 700;
 }
 
+// Turbo: ten presses a second, from the moment the button goes down. Half of
+// each is long enough for a game at 30 frames a second to see it.
+bool turbo_pressed(int player, int button, bool held, std::uint32_t now) {
+    static std::uint32_t since[4][kPadButtons] = {};
+    static bool down[4][kPadButtons] = {};
+    const int p = player & 3;
+    if (held && !down[p][button]) since[p][button] = now;
+    down[p][button] = held;
+    return held && (now - since[p][button]) / 50 % 2 == 0;
+}
+
 // Nothing near the center, where a stick drifts, and the rest stretched so
 // that it still goes from 0 to 1.
 std::pair<float, float> shaped(float x, float y, const PadShape& shape,
@@ -115,18 +127,21 @@ std::pair<float, float> shaped(float x, float y, const PadShape& shape,
 }  // namespace
 
 ButtonMap no_button_changes() {
-    ButtonMap map;
-    map.fill(-1);
-    return map;
+    return ButtonMap{};
 }
 
 std::string button_map_text(const ButtonMap& map) {
     std::string text;
-    for (int i = 0; i < kPadButtons; ++i)
-        if (map[i] >= 0 && map[i] < kXboxButtons)
-            text += (text.empty() ? "" : ",") +
-                    std::string(kPadButtonNames[i]) + "=" +
-                    kXboxButtonNames[map[i]];
+    for (int i = 0; i < kPadButtons; ++i) {
+        if (!map[i].changed()) continue;
+        text += (text.empty() ? "" : ",") + std::string(kPadButtonNames[i]) +
+                "=";
+        if (map[i].to >= 0 && map[i].to < kXboxButtons)
+            text += kXboxButtonNames[map[i].to];
+        if (map[i].also >= 0 && map[i].also < kXboxButtons)
+            text += std::string("+") + kXboxButtonNames[map[i].also];
+        if (map[i].turbo) text += "*";
+    }
     return text;
 }
 
@@ -141,15 +156,24 @@ ButtonMap button_map_from(const std::string& text) {
         if (equals == std::string::npos) continue;
         const int button =
             index_of(kPadButtonNames, kPadButtons, one.substr(0, equals));
-        if (button >= 0)
-            map[button] = index_of(kXboxButtonNames, kXboxButtons,
-                                   one.substr(equals + 1));
+        if (button < 0) continue;
+        std::string use = one.substr(equals + 1);
+        ButtonUse& out = map[button];
+        if (!use.empty() && use.back() == '*') {
+            out.turbo = true;
+            use.pop_back();
+        }
+        const size_t plus = use.find('+');
+        if (plus != std::string::npos)
+            out.also = index_of(kXboxButtonNames, kXboxButtons,
+                                use.substr(plus + 1));
+        out.to = index_of(kXboxButtonNames, kXboxButtons, use.substr(0, plus));
     }
     return map;
 }
 
 XboxButton xbox_button(const PadShape& shape, int button) {
-    const int changed = shape.buttons[button];
+    const int changed = shape.buttons[button].to;
     return changed >= 0 && changed < kXboxButtons
                ? static_cast<XboxButton>(changed)
                : standard(shape.mapping, button);
@@ -161,13 +185,28 @@ xcloud::GamepadFrame read_gamepad(const PadView& pad, int player,
     frame.index = static_cast<std::uint8_t>(player);
     std::uint32_t buttons = pad.buttons;
     frame.nexus = take_nexus(buttons, player, shape.nexus, now_ms);
-    for (int i = 0; i < kPadButtons; ++i)
-        if (buttons >> i & 1) press(frame, xbox_button(shape, i));
+    for (int i = 0; i < kPadButtons; ++i) {
+        const ButtonUse& use = shape.buttons[i];
+        const bool held = buttons >> i & 1;
+        if (!(use.turbo ? turbo_pressed(player, i, held, now_ms) : held))
+            continue;
+        press(frame, xbox_button(shape, i));
+        if (use.also >= 0 && use.also < kXboxButtons)
+            press(frame, static_cast<XboxButton>(use.also));
+    }
+    const int left = shape.swap_sticks ? 2 : 0, right = 2 - left;
     std::tie(frame.left_x, frame.left_y) =
-        shaped(pad.axes[0], pad.axes[1], shape, shape.invert_left);
+        shaped(pad.axes[left], pad.axes[left + 1], shape, shape.invert_left);
     std::tie(frame.right_x, frame.right_y) =
-        shaped(pad.axes[2], pad.axes[3], shape, shape.invert_right);
+        shaped(pad.axes[right], pad.axes[right + 1], shape, shape.invert_right);
     return frame;
+}
+
+bool wheel_held(const PadView& pad, const PadShape& shape) {
+    for (int i = 0; i < kPadButtons; ++i)
+        if (pad.buttons >> i & 1 && xbox_button(shape, i) == XboxButton::Wheel)
+            return true;
+    return false;
 }
 
 GyroAim::Aim GyroAim::update(const Motion& motion) {

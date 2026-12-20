@@ -94,6 +94,9 @@ public:
     void logo(const SDL_Rect& rect, Uint8 alpha = 255);
     void logo_small(const SDL_Rect& rect);
 
+    // The text's font, for who draws on their own; to be closed by them.
+    TTF_Font* open_font(int px);
+
     // Simple pulsing loading dot row.
     void spinner(int cx, int y, Uint32 ticks);
 
@@ -107,7 +110,6 @@ private:
     SDL_Renderer* renderer_ = nullptr;
     TTF_Font* fonts_[5] = {};
     TTF_Font* sized_font(int px, bool bold);
-    TTF_Font* open_font(int px);
     std::unordered_map<int, TTF_Font*> sized_fonts_;  // px * 2 + bold
     const void* font_data_ = nullptr;  // shared system font blob (not owned)
     size_t font_size_ = 0;

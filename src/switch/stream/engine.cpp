@@ -193,6 +193,7 @@ void Engine::start_common(const std::string& title_id, QualityTier tier,
     resuming_ = false;
     queue_end_ = 0;
     weak_link_ = false;
+    link_level_ = 3;
     qhd_failed_ = false;
     last_media_ticks_ = 0;
     worker_tick_ = 0;
@@ -210,7 +211,7 @@ void Engine::start_common(const std::string& title_id, QualityTier tier,
         pad_dirty_[i] = true;
         pad_announced_[i] = false;
     }
-    overlay_.clear();
+    clips_.cut();
     manual_recovery_requests_ = 0;
     last_manual_recovery_ = 0;
     peer_state_ = PEER_CONNECTION_NEW;  // previous session left it CLOSED
@@ -372,13 +373,16 @@ void Engine::on_video(uint8_t* data, size_t size, void* user) {
                 self->video_queue_.emplace_back(au, au + au_size);
             }
             self->video_cv_.notify_one();  // wake the decode thread (Switch)
+            self->clips_.add_video(au, au_size, self->jitter_.timestamp(),
+                                   SDL_GetTicks64());
         },
         [self](uint16_t pid, uint16_t blp) {
             // Retransmit request for lost packets (peer_mutex_ already held).
             if (self->peer_) peer_connection_send_nack(self->peer_, pid, blp);
         },
         &want_keyframe);
-    if (want_keyframe) self->request_keyframe_locked();
+    if (want_keyframe || self->clips_.wants_key(SDL_GetTicks64()))
+        self->request_keyframe_locked();
 }
 
 void Engine::on_audio(uint8_t* data, size_t size, void* user) {
@@ -409,6 +413,9 @@ void Engine::on_audio(uint8_t* data, size_t size, void* user) {
     }
     if (offset > end) return;
     self->audio_.submit(seq, data + offset, end - offset);
+    const uint32_t rtp = static_cast<uint32_t>(data[4]) << 24 | data[5] << 16 |
+                         data[6] << 8 | data[7];
+    self->clips_.add_audio(data + offset, end - offset, rtp, SDL_GetTicks64());
 }
 
 void Engine::on_channel_message(char* data, size_t size, void* user,
@@ -1006,6 +1013,7 @@ void Engine::rearm_for_resume() {
     last_media_ticks_ = 0;
     last_decode_ticks_ = 0;
     jitter_.reset();
+    clips_.cut();
     {
         // Drop the dead session's undecoded tail, and tell the decode thread
         // that any AU it already popped belongs to the dead stream (see
@@ -1529,6 +1537,7 @@ bool Engine::run_peer(GssvSession& session) {
                 prev_hud_time = now;
                 float loss_pct = static_cast<float>(fraction) * 100.0f / 255.0f;
                 link_loss = loss_pct;
+                link_level_ = loss_pct < 1 ? 3 : loss_pct < 3 ? 2 : loss_pct < 8 ? 1 : 0;
 #ifdef __SWITCH2__
                 gl_video_.set_net_stats(mbps, loss_pct, audio_.stats().queue_ms);
 #else
@@ -1868,7 +1877,6 @@ SDL_Texture* Engine::pump_video() {
     // replacement session delivers (that is how pre3 died in testing).
     bool resuming = resuming_.load(std::memory_order_relaxed);
 #ifdef __SWITCH2__
-    gl_video_.set_notice(resuming ? status() : overlay_);
     if (gl_video_.initialized() && (got_frame_ || resuming) &&
         now >= next_present_counter_) {
         std::shared_ptr<const Switch2Frame> frame;
@@ -1934,7 +1942,6 @@ SDL_Texture* Engine::pump_video() {
     }
     return nullptr;
 #else
-    dk_video_.set_notice(resuming ? status() : overlay_);
     if (dk_video_.initialized() && (got_frame_ || resuming) &&
         now >= next_present_counter_) {
         AVFrame* frame = nullptr;
@@ -2033,18 +2040,52 @@ SDL_Texture* Engine::pump_video() {
 #endif
 }
 
+Engine::FrameSource Engine::grab_frame() {
+#ifdef __SWITCH2__
+    if (!present_frame_) return nullptr;
+    return [frame = present_frame_] { return frame; };
+#elif defined(__SWITCH__)
+    if (!present_frame_ || !present_frame_->data[0]) return nullptr;
+    // Its own reference: the decoder leaves the surface alone meanwhile.
+    std::shared_ptr<AVFrame> held(av_frame_clone(present_frame_),
+                                  [](AVFrame* f) { av_frame_free(&f); });
+    if (!held) return nullptr;
+    return [held]() -> std::shared_ptr<const Switch2Frame> {
+        AVFrame* copy = av_frame_alloc();
+        std::shared_ptr<Switch2Frame> out;
+        if (copy && av_hwframe_transfer_data(copy, held.get(), 0) == 0 &&
+            copy->format == AV_PIX_FMT_NV12 && copy->data[0] && copy->data[1]) {
+            out = std::make_shared<Switch2Frame>();
+            out->width = held->width;
+            out->height = held->height;
+            out->y_pitch = copy->linesize[0];
+            out->uv_pitch = copy->linesize[1];
+            out->colorspace = held->colorspace;
+            out->y.assign(copy->data[0],
+                          copy->data[0] + static_cast<size_t>(out->y_pitch) *
+                                              out->height);
+            out->uv.assign(copy->data[1],
+                           copy->data[1] + static_cast<size_t>(out->uv_pitch) *
+                                               ((out->height + 1) / 2));
+        }
+        av_frame_free(&copy);
+        return out;
+    };
+#else
+    return nullptr;
+#endif
+}
+
 bool Engine::begin_deko_output() {
 #ifdef __SWITCH2__
     gl_video_.set_logger([this](const char* m) { log(std::string(m)); });
     gl_video_.set_sharpness(sharpness_);
-    gl_video_.set_hud_enabled(debug_hud_);
     bool ok = gl_video_.init(window_);
     log(ok ? "gles output started" : "gles output FAILED to start");
     return ok;
 #elif defined(__SWITCH__)
     dk_video_.set_logger([this](const char* m) { log(std::string(m)); });
     dk_video_.set_sharpness(sharpness_);
-    dk_video_.set_hud_enabled(debug_hud_);
     bool ok = dk_video_.init();
     log(ok ? "deko3d output started" : "deko3d output FAILED to start");
     return ok;

@@ -160,6 +160,8 @@ out vec4 outColor;
 
 uniform sampler2D image;
 uniform float uSharp;
+uniform ivec2 uOrigin;  // where the result goes
+uniform ivec2 uSize;    // and how much of the image there is
 
 float rcpMedium(float a) {
     float b = uintBitsToFloat(0x7ef19fffu - floatBitsToUint(a));
@@ -170,8 +172,8 @@ ivec2 last;
 vec3 load(ivec2 p) { return texelFetch(image, clamp(p, ivec2(0), last), 0).rgb; }
 
 void main() {
-    last = textureSize(image, 0) - 1;
-    ivec2 at = ivec2(gl_FragCoord.xy);
+    last = uSize - 1;
+    ivec2 at = ivec2(gl_FragCoord.xy) - uOrigin;
     vec3 b = load(at + ivec2(0, -1));
     vec3 d = load(at + ivec2(-1, 0));
     vec3 e = load(at);

@@ -48,9 +48,50 @@ int main() {
     for (int i = 0; i < kPadButtons; ++i)
         for (int to = 0; to < kXboxButtons; ++to) {
             ButtonMap map = no_button_changes();
-            map[i] = to;
+            map[i].to = to;
+            CHECK(button_map_from(button_map_text(map)) == map);
+            map[i].turbo = true;
+            CHECK(button_map_from(button_map_text(map)) == map);
+            map[i].also = (to + 5) % kXboxButtons;
+            CHECK(button_map_from(button_map_text(map)) == map);
+            map[i].to = -1;
             CHECK(button_map_from(button_map_text(map)) == map);
         }
+
+    // Turbo: pressed and not, ten times a second, from when it goes down.
+    shape.buttons = button_map_from("B=*,L3=LB+RB,ZR=+X,-=Wheel,Y=A+B*");
+    int downs = 0;
+    bool was = false;
+    press(shape, {}, 12340);
+    CHECK(press(shape, {B}, 12345).a);
+    for (std::uint32_t now = 12345; now < 13345; now += 8) {
+        const bool is = press(shape, {B}, now).a;
+        downs += is && !was;
+        was = is;
+    }
+    CHECK(downs == 10);
+    press(shape, {}, 13400);
+    CHECK(press(shape, {B}, 13431).a && !press(shape, {B}, 13490).a);
+    press(shape, {}, 13500);
+    // Two with one, and a button that is the shortcuts' is not the game's.
+    CHECK(press(shape, {L3}).left_shoulder && press(shape, {L3}).right_shoulder &&
+          !press(shape, {L3}).left_thumb);
+    CHECK(press(shape, {ZR}).right_trigger == 1 && press(shape, {ZR}).x);
+    CHECK(press(shape, {Y}, 20000).a && press(shape, {Y}, 20010).b);
+    CHECK(!press(shape, {Minus}).view && !press(shape, {Minus}).menu);
+    PadView held;
+    held.buttons = 1u << Minus;
+    CHECK(wheel_held(held, shape));
+    held.buttons = 1u << B;
+    CHECK(!wheel_held(held, shape));
+
+    // For the left-handed: each stick does what the other did.
+    PadView turned;
+    turned.axes[0] = 1;
+    shape.swap_sticks = true;
+    auto swapped = read_gamepad(turned, 0, shape, 0);
+    CHECK(swapped.right_x == 1 && swapped.left_x == 0);
+    shape.swap_sticks = false;
 
     // The Xbox button is made with the Switch's own, wherever they went.
     shape.buttons = button_map_from("L3=A,R3=B");

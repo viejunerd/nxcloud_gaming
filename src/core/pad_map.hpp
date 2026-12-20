@@ -15,18 +15,28 @@ namespace gnx {
 constexpr int kPadButtons = 16;
 extern const char* const kPadButtonNames[kPadButtons];
 
-// What each of them can be in the game.
+// What each of them can be in the game. Wheel is this app's own: the shortcuts.
 enum class XboxButton {
     A, B, X, Y, LB, RB, LT, RT, Menu, View, LS, RS, Up, Down, Left, Right,
-    Nothing
+    Nothing, Wheel
 };
-constexpr int kXboxButtons = 17;
+constexpr int kXboxButtons = 18;
 extern const char* const kXboxButtonNames[kXboxButtons];
 
-// The ones changed by the player: an XboxButton for each, or -1.
-using ButtonMap = std::array<int, kPadButtons>;
+// What the player made of one of them.
+struct ButtonUse {
+    int to = -1;         // an XboxButton; -1: the one it would be
+    int also = -1;       // another one pressed with it; -1: none
+    bool turbo = false;  // pressed again and again while it is held
+    bool changed() const { return to >= 0 || also >= 0 || turbo; }
+    bool operator==(const ButtonUse& o) const {
+        return to == o.to && also == o.also && turbo == o.turbo;
+    }
+};
+using ButtonMap = std::array<ButtonUse, kPadButtons>;
 ButtonMap no_button_changes();
-// As text to keep, "ZL=LB,ZR=RB"; what isn't understood is left out.
+// As text to keep, "ZL=LB,A=*,L3=LB+RB": * is turbo, + the one that goes with
+// it. What isn't understood is left out.
 std::string button_map_text(const ButtonMap& map);
 ButtonMap button_map_from(const std::string& text);
 
@@ -44,11 +54,14 @@ struct PadShape {
     float curve = 1;       // over 1: finer near the center; under 1: quicker
     int invert_left = 0;   // bit 0: up and down; bit 1: left and right
     int invert_right = 0;
+    bool swap_sticks = false;
     int nexus = 0;  // the Xbox button: 0 L3+R3, 1 ZL+ZR+Plus, 2 hold -, 3 no
 };
 
 // What `button` is in the game with that shape.
 XboxButton xbox_button(const PadShape& shape, int button);
+// Whether a button that is the shortcuts' is down.
+bool wheel_held(const PadView& pad, const PadShape& shape);
 
 // `now_ms`: any clock in milliseconds. One player must always come with the
 // same number: a short press of - is told from a long one over several calls.

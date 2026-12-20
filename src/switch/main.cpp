@@ -41,13 +41,18 @@
 #include "../core/data_dir.hpp"
 #include "../core/i18n.hpp"
 #include "../core/pad_map.hpp"
+#include "../core/picture_look.hpp"
 #include "../core/play_log.hpp"
 #include "../core/update_check.hpp"
 #include "../core/xcloud_protocol.hpp"
+#include "captures.hpp"
 #include "covers.hpp"
 #include "gfx.hpp"
 #include "loading.hpp"
+#include "layer.hpp"
 #include "names.hpp"
+#include "play_companion.hpp"
+#include "play_overlay.hpp"
 #include "pointer.hpp"
 #include "qr.hpp"
 #include "skin.hpp"
@@ -100,7 +105,8 @@ const char* const kAccountFiles[] = {"tokens.json", "games.json",
                                      "consoles.json", "favorites.json",
                                      "history.json", "browse.json",
                                      "playtime.json", "filters.json",
-                                     "news.json", "game-settings.json"};
+                                     "news.json", "game-settings.json",
+                                     "pinned.json"};
 
 void make_account_dir(const std::string& id) {
     mkdir((data_dir() + "/users").c_str(), 0755);
@@ -322,6 +328,18 @@ struct Settings {
     int upscale_style = 0;  // index into kUpscaleStyleLabels (Switch 2)
     bool link_notice = true;  // say when the connection is poor
     bool pointer = true;      // the Joy-Con 2 as a mouse in the menus
+    bool swap_sticks = false;  // each one does what the other would
+    PictureLook look;          // the video's colours
+    bool panel = false;        // the game smaller, with things around it
+    // Small things over the game, each on its own
+    bool show_clock = false, show_battery = false, show_time = false;
+    bool show_link = false, show_pinned = true;
+    int widget_corner = 0;     // index into kCornerLabels
+    int widget_strength = 1;   // index into kStrengthLabels
+    bool won_notice = true;    // say when an achievement is unlocked
+    bool clips = false;        // the last half minute is kept, to be saved
+    bool quick_start = true;   // offer the last game when the app opens
+    bool tips = true;          // nobody has found the shortcuts yet
     // Some can be others when played on the console's own screen: the ones that
     // are, as in settings.json. Only while `split`.
     bool split = false;
@@ -337,6 +355,9 @@ constexpr int kInvertModes = 4;
 constexpr int kCurves = 5;
 constexpr int kGyroModes = 3;
 constexpr int kGyroSpeeds = 5;
+constexpr int kVisions = 4;
+constexpr int kCorners = 4;
+constexpr int kStrengths = 3;
 // Switch 1 gives 1080p at most, and its renderer does not upscale.
 #if defined(__SWITCH__) && !defined(__SWITCH2__)
 constexpr bool kCanUpscale = false;
@@ -441,15 +462,43 @@ struct LibraryData {
     bool cached = false;       // read from the card instead
 };
 
-// The menu over a game: a few lines of text, as the video leaves room for.
+// The buttons and sticks set in one go: some come with the app, the others are
+// the player's.
+struct ControlProfile {
+    std::string name;
+    json set;  // as in settings.json, the ones in kProfileKeys
+    bool own = false;
+};
+const char* const kProfileKeys[] = {
+    "buttons",  "swap_sticks", "invert_left", "invert_right", "curve",
+    "deadzone", "gyro",        "gyro_speed",  "gyro_invert"};
+
+// What there is over a game: the menu, the wheel, and what is being told.
 struct StreamMenu {
     bool open = false;
-    int row = 0;
+    int tab = 0, row = 0;
     bool latch = false;    // its combo is still held
     bool swallow = false;  // closed with a button that is still down: the game
                            // must not get it
+    bool wheel = false;
+    int choice = -1;
+    Uint32 choice_at = 0;
     Uint32 nexus_until = 0;  // pressing the Xbox button for the player
-    int pointed = -1;        // the line under the pointer
+    std::vector<OverlayHit> hits;  // as last laid out
+    Uint32 laid_at = 0;
+    bool changed = true;     // not to wait for the next time
+    std::string note;        // what was just done
+    layer::Icon note_icon = layer::Icon::None;
+    Uint32 note_until = 0;
+    bool toast = false;
+    Achievement won;
+    Uint32 toast_until = 0;
+    Uint64 since = 0;        // the game is on screen
+    std::int64_t played_before = 0;  // seconds, the other days
+    bool following = false;  // its achievements are being watched
+    float panel = 0;         // from 0, the whole screen, to 1
+    Uint32 panel_at = 0;
+    gfx::Palette style;      // the app's, as it was before the game
 };
 
 // Something on screen a tap or the pointer reaches: a row, a card, a button.
@@ -460,7 +509,7 @@ struct RowHit {
 };
 
 // The game page, or what is open over it.
-enum class PageView { Page, Shot, Text, Achievements };
+enum class PageView { Page, Shot, Text, Achievements, Captures, Capture };
 
 struct App {
     gfx::Gfx gfx;
@@ -530,6 +579,17 @@ struct App {
     json game_settings = json::object();  // see load_game_settings()
     std::string settings_game;  // whose settings are open; "" = the general ones
     StreamMenu menu;
+    std::unique_ptr<layer::Layer> layer;  // where the menu is drawn
+    std::unique_ptr<PlayCompanion> companion;
+    std::unique_ptr<Capturer> capturer;
+    std::vector<ControlProfile> own_profiles;
+    bool profile_armed = false;  // the first A to forget one was pressed
+    json pinned = json::object();  // the achievement chosen in each game, by id
+    std::string resume_id;       // the game offered when the app opens
+    SDL_Rect resume_box{};
+    std::vector<CaptureFile> captures;  // of the game whose page is open
+    int capture_cursor = 0;
+    bool capture_armed = false;  // the first X to delete one was pressed
     std::deque<xcloud::TouchEvent> touches;  // to the game, not sent yet
     bool finger_in_game = false;  // the game was told of a finger still down
     Settings play_settings;     // the ones the game on screen was started with
@@ -584,6 +644,16 @@ struct App {
 #endif
 };
 
+// Those that are on or off and nothing else, with their names in settings.json.
+std::vector<std::pair<const char*, bool*>> toggles(Settings& set) {
+    return {{"swap_sticks", &set.swap_sticks}, {"panel", &set.panel},
+            {"show_clock", &set.show_clock},   {"show_battery", &set.show_battery},
+            {"show_time", &set.show_time},     {"show_link", &set.show_link},
+            {"show_pinned", &set.show_pinned}, {"won_notice", &set.won_notice},
+            {"clips", &set.clips},             {"quick_start", &set.quick_start},
+            {"tips", &set.tips}};
+}
+
 // `settings` with whatever of it `data` has.
 Settings settings_from(const json& data, Settings settings) {
     if (!data.is_object()) return settings;
@@ -624,6 +694,17 @@ Settings settings_from(const json& data, Settings settings) {
     choice("upscale_style", settings.upscale_style, 2);
     settings.link_notice = data.value("link_notice", settings.link_notice);
     settings.pointer = data.value("pointer", settings.pointer);
+    for (const auto& [key, value] : toggles(settings))
+        *value = data.value(key, *value);
+    choice("widget_corner", settings.widget_corner, kCorners);
+    choice("widget_strength", settings.widget_strength, kStrengths);
+    choice("vision", settings.look.vision, kVisions);
+    auto step = [&data](const char* key, int& value) {
+        value = std::clamp(data.value(key, value), -2, 2);
+    };
+    step("brightness", settings.look.brightness);
+    step("contrast", settings.look.contrast);
+    step("saturation", settings.look.saturation);
     settings.split = data.value("split", settings.split);
     if (data.contains("handheld") && data["handheld"].is_object())
         settings.handheld = data["handheld"];
@@ -640,7 +721,7 @@ Settings load_settings() {
 }
 
 json settings_json(const Settings& settings) {
-    return json{{"quality", settings.quality},
+    json data = json{{"quality", settings.quality},
                 {"mapping", settings.mapping},
                 {"vibration", settings.vibration},
                 {"region", settings.region},
@@ -669,7 +750,16 @@ json settings_json(const Settings& settings) {
                 {"handheld", settings.handheld},
                 {"ui_language", settings.ui_language < 0
                                     ? "auto"
-                                    : kUiLanguageCodes[settings.ui_language]}};
+                                    : kUiLanguageCodes[settings.ui_language]},
+                {"widget_corner", settings.widget_corner},
+                {"widget_strength", settings.widget_strength},
+                {"brightness", settings.look.brightness},
+                {"contrast", settings.look.contrast},
+                {"saturation", settings.look.saturation},
+                {"vision", settings.look.vision}};
+    Settings copy = settings;
+    for (const auto& [key, value] : toggles(copy)) data[key] = *value;
+    return data;
 }
 
 void save_settings(const Settings& settings) {
@@ -690,6 +780,13 @@ json load_game_settings() {
 }
 
 // Played on the console's own screen, and not on a TV.
+// The achievement pinned in each game, by its title id.
+json load_pinned() {
+    std::ifstream in(user_path("pinned.json"));
+    json data = json::parse(in, nullptr, false);
+    return data.is_object() ? data : json::object();
+}
+
 bool is_handheld() {
 #ifdef __SWITCH__
     return appletGetOperationMode() != AppletOperationMode_Console;
@@ -703,7 +800,8 @@ bool is_handheld() {
 bool differs_handheld(const std::string& key) {
     for (const char* one : {"quality", "volume", "smooth", "upscale",
                             "upscale_style", "sharpness", "vibration", "gyro",
-                            "gyro_speed", "touch"})
+                            "gyro_speed", "touch", "brightness", "contrast",
+                            "saturation", "vision", "panel"})
         if (key == one) return true;
     return false;
 }
@@ -745,6 +843,107 @@ void change_game_setting(App& app, const std::string& title_id,
     if (own.empty()) app.game_settings.erase(title_id);
     std::ofstream out(user_path("game-settings.json"), std::ios::trunc);
     out << app.game_settings.dump();
+}
+
+// Several at once: in what a game has of its own, or with no game in the general
+// ones (or those of the handheld).
+void change_settings(App& app, const std::string& title_id, const json& changes,
+                     bool handheld) {
+    if (!title_id.empty()) {
+        app.game_settings[title_id].update(changes);
+        std::ofstream out(user_path("game-settings.json"), std::ios::trunc);
+        out << app.game_settings.dump();
+        return;
+    }
+    json general = json::object();
+    for (const auto& item : changes.items())
+        if (handheld && app.settings.split && differs_handheld(item.key()))
+            app.settings.handheld[item.key()] = item.value();
+        else
+            general[item.key()] = item.value();
+    app.settings = settings_from(general, app.settings);
+    save_settings(app.settings);
+}
+
+// The profiles there are: first the app's.
+std::vector<ControlProfile> control_profiles(const App& app) {
+    const json plain = {{"buttons", ""},    {"swap_sticks", false},
+                        {"invert_left", 0}, {"invert_right", 0},
+                        {"curve", 2},       {"deadzone", 0},
+                        {"gyro", 0},        {"gyro_speed", 2},
+                        {"gyro_invert", 0}};
+    auto with = [&plain](json changes) {
+        json set = plain;
+        set.update(changes);
+        return set;
+    };
+    std::vector<ControlProfile> all = {
+        {tr("Standard"), plain},
+        // Finer near the centre, and the last of the aim with the hands.
+        {tr("Shooter"), with({{"curve", 1}, {"gyro", 1}, {"gyro_speed", 2}})},
+        // A to go and B to brake; the triggers are the buttons they were.
+        {tr("Racing"), with({{"curve", 1},
+                             {"buttons", "A=RT,B=LT,ZL=B,ZR=A"}})},
+        // What is on one side, on the other.
+        {tr("Left-handed"),
+         with({{"swap_sticks", true},
+               {"buttons",
+                "A=Right,B=Down,X=Up,Y=Left,L3=RS,R3=LS,L=RB,R=LB,ZL=RT,ZR=LT,"
+                "Left=X,Up=Y,Right=B,Down=A"}})}};
+    all.insert(all.end(), app.own_profiles.begin(), app.own_profiles.end());
+    return all;
+}
+
+// The one `set` is as, or -1.
+int profile_of(const std::vector<ControlProfile>& all, const Settings& set) {
+    const json now = settings_json(set);
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        bool same = true;
+        for (const auto& item : all[i].set.items())
+            same = same && now[item.key()] == item.value();
+        if (same) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+// The next one to the one in use.
+const ControlProfile& next_profile(const std::vector<ControlProfile>& all,
+                                   const Settings& set, int step) {
+    const int count = static_cast<int>(all.size());
+    const int now = profile_of(all, set);
+    return all[now < 0 ? (step > 0 ? 0 : count - 1)
+                       : (now + step + count) % count];
+}
+
+std::string profile_name(const App& app, const Settings& set) {
+    const auto all = control_profiles(app);
+    const int now = profile_of(all, set);
+    return now < 0 ? tr("Your own") : all[now].name;
+}
+
+std::vector<ControlProfile> load_own_profiles() {
+    std::ifstream in(data_path("profiles.json"));
+    const json data = json::parse(in, nullptr, false);
+    std::vector<ControlProfile> own;
+    if (!data.is_array()) return own;
+    for (const json& one : data)
+        if (one.is_object() && one.contains("name") && one["name"].is_string() &&
+            one.contains("set") && one["set"].is_object()) {
+            // Read as any settings are: only what makes sense is kept.
+            const json all = settings_json(settings_from(one["set"], Settings{}));
+            json set = json::object();
+            for (const char* key : kProfileKeys) set[key] = all[key];
+            own.push_back({one["name"].get<std::string>(), set, true});
+        }
+    return own;
+}
+
+void save_own_profiles(const App& app) {
+    json data = json::array();
+    for (const ControlProfile& one : app.own_profiles)
+        data.push_back({{"name", one.name}, {"set", one.set}});
+    std::ofstream out(data_path("profiles.json"), std::ios::trunc);
+    out << data.dump(2);
 }
 
 void apply_ui_language(const Settings& settings) {
@@ -1243,6 +1442,7 @@ void switch_account(App& app, const std::string& id) {
     app.saved_filters = load_saved_filters();
     app.game_settings = load_game_settings();
     app.news = load_news();
+    app.pinned = load_pinned();
     app.browse = load_browse_state();
     app.notices.clear();
     app.gamertag.clear();
@@ -1796,6 +1996,11 @@ const char* kInvertLabels[kInvertModes] = {"No", "Up and down",
 const char* kCurveLabels[kCurves] = {"Very gentle", "Gentle", "Normal", "Quick",
                                      "Very quick"};
 const float kCurveValues[kCurves] = {2.2f, 1.5f, 1.0f, 0.75f, 0.55f};
+const char* kVisionLabels[kVisions] = {"Off", "Protanopia", "Deuteranopia",
+                                      "Tritanopia"};
+const char* kCornerLabels[kCorners] = {"Top right", "Top left", "Bottom right",
+                                      "Bottom left"};
+const char* kStrengthLabels[kStrengths] = {"Faint", "Medium", "Strong"};
 const char* kGyroLabels[kGyroModes] = {"Off", "While aiming (LT)", "Always"};
 const char* kGyroSpeedLabels[kGyroSpeeds] = {"Very low", "Low", "Medium",
                                              "High", "Very high"};
@@ -1807,7 +2012,8 @@ const char* kPadLabels[kPadButtons] = {
     "D-pad left", "D-pad up", "D-pad right", "D-pad down"};
 const char* kXboxLabels[kXboxButtons] = {
     "A", "B", "X", "Y", "LB", "RB", "LT", "RT", "Menu", "View", "L3", "R3",
-    "D-pad up", "D-pad down", "D-pad left", "D-pad right", "Nothing"};
+    "D-pad up", "D-pad down", "D-pad left", "D-pad right", "Nothing",
+    "Shortcuts wheel"};
 // Deadzone as a fraction of full stick travel. Below the threshold the axis
 // reports zero; above it, travel is rescaled so the stick still reaches full
 // deflection at the edge instead of just losing its first few percent.
@@ -1857,6 +2063,8 @@ void launch_stream(App& app, bool home) {
     app.play_handheld = is_handheld();
     app.pointer.hide();
     app.menu = {};
+    app.menu.style = gfx::palette;  // it changes when the video comes
+    app.captures = list_captures(app.launch_game.title_id);
     app.touches.clear();
     app.finger_in_game = false;
     app.loading.start();
@@ -1876,7 +2084,13 @@ void launch_stream(App& app, bool home) {
     app.engine->set_sharpness(app.play_settings.sharpness);
     app.engine->set_upscale(kUpscaleLines[app.play_settings.upscale],
                             app.play_settings.upscale_style == 1);
-    app.engine->set_debug_hud(app.play_settings.debug_hud != 0);
+    if (!app.layer)
+        app.layer = std::make_unique<layer::Layer>(
+            [&app](int px) { return app.gfx.open_font(px); });
+    app.layer->show({});
+    app.engine->set_layer(app.layer.get());
+    app.engine->set_place({});
+    app.engine->set_look(app.play_settings.look);
     app.engine->set_touch(app.play_settings.touch);
     if (app.launching_home)
         app.engine->start_home(selected_console(app).server_id, tier, locale);
@@ -2841,6 +3055,7 @@ void open_page(App& app, int game_index, bool random) {
     app.page_hits.clear();
     app.page_state = StorePages::State::None;
     Game& game = app.games[game_index];
+    app.captures = list_captures(game.title_id);
     app.achievements = nullptr;
     app.store_pages->open(game.product_id, kUiLanguageLocales[ui_language()],
                           app.auth->xbox_live_token());
@@ -3008,6 +3223,97 @@ void draw_achievements(App& app, const std::string& title) {
     }
 }
 
+// A capture of the game whose page is open: small, or as it was saved.
+const Covers::Image* capture_picture(App& app, const CaptureFile& file,
+                                     bool large) {
+    const std::string key = "cap." + file.path;
+    const Covers::Image* small =
+        app.covers->picture(key, "file://" + file.small, false, false);
+    if (!large || file.clip) return small;
+    const Covers::Image* big =
+        app.covers->picture(key + ".big", "file://" + file.path, true, false);
+    return big ? big : small;
+}
+
+// What the player saved while playing it.
+constexpr int kCaptureColumns = 4, kCaptureRows = 3;
+void draw_captures(App& app, const std::string& title) {
+    app.gfx.text(fit_text(app, title, gfx::FontSize::Title,
+                          gfx::kWidth - 2 * kGridX),
+                 kGridX, 48, gfx::FontSize::Title, gfx::kText);
+    const int count = static_cast<int>(app.captures.size());
+    app.gfx.text(trn("capture", "captures", count), kGridX, 118,
+                 gfx::FontSize::Small, gfx::kFocus);
+    app.capture_cursor = std::clamp(app.capture_cursor, 0, std::max(0, count - 1));
+    constexpr int kGap = 24;
+    constexpr int kW = (gfx::kWidth - 2 * kGridX - (kCaptureColumns - 1) * kGap) /
+                       kCaptureColumns;
+    constexpr int kH = kW * 9 / 16, kPitch = kH + kGap;
+    const int rows = (count + kCaptureColumns - 1) / kCaptureColumns;
+    const int first = std::clamp(app.capture_cursor / kCaptureColumns - 1, 0,
+                                 std::max(0, rows - kCaptureRows));
+    SDL_Rect focused{};
+    for (int i = first * kCaptureColumns;
+         i < std::min(count, (first + kCaptureRows) * kCaptureColumns); ++i) {
+        const CaptureFile& file = app.captures[i];
+        const SDL_Rect box = {kGridX + i % kCaptureColumns * (kW + kGap),
+                              170 + (i / kCaptureColumns - first) * kPitch, kW,
+                              kH};
+        app.page_hits.push_back({box, false, i});
+        if (const Covers::Image* picture = capture_picture(app, file, false))
+            app.gfx.draw_texture(picture->texture, box);
+        else
+            app.gfx.fill(box, gfx::kSurface);
+        app.gfx.fill({box.x, box.y + box.h - 40, box.w, 40}, {0, 0, 0, 150});
+        app.gfx.text((file.clip ? "▶  " : "") + capture_date(file), box.x + 14,
+                     box.y + box.h - 36, gfx::FontSize::Small, {240, 240, 240});
+        if (i == app.capture_cursor) focused = box;
+    }
+    if (focused.w) draw_focus_frames(app, focused);
+    draw_hints(app, {{"A", "See", true},
+                     {"X", app.capture_armed ? "Press X again to delete it"
+                                             : "Delete"},
+                     {"B", "Back"}});
+}
+
+// One of them over the whole screen.
+void draw_capture(App& app) {
+    const int count = static_cast<int>(app.captures.size());
+    app.capture_cursor = std::clamp(app.capture_cursor, 0, count - 1);
+    const CaptureFile& file = app.captures[app.capture_cursor];
+    app.gfx.fill({0, 0, gfx::kWidth, gfx::kHeight}, {0, 0, 0});
+    if (const Covers::Image* picture = capture_picture(app, file, true)) {
+        const float scale =
+            std::min(gfx::kWidth / static_cast<float>(picture->w),
+                     gfx::kHeight / static_cast<float>(picture->h));
+        const int w = static_cast<int>(picture->w * scale);
+        const int h = static_cast<int>(picture->h * scale);
+        app.gfx.draw_texture(picture->texture, {(gfx::kWidth - w) / 2,
+                                                (gfx::kHeight - h) / 2, w, h});
+    }
+    if (file.clip) {  // the app has no player for them
+        app.gfx.fill({0, 380, gfx::kWidth, 250}, {0, 0, 0, 200});
+        app.gfx.text_centered(tr("A video with sound, to be watched on a computer "
+                                 "or a phone"),
+                              gfx::kWidth / 2, 420, gfx::FontSize::Body,
+                              {240, 240, 240});
+        app.gfx.text_centered(tr("On the card it is here:"), gfx::kWidth / 2, 496,
+                              gfx::FontSize::Small, {170, 170, 170});
+        app.gfx.text_centered(fit_text(app, file.path, gfx::FontSize::Small,
+                                       gfx::kWidth - 2 * kMargin),
+                              gfx::kWidth / 2, 544, gfx::FontSize::Small,
+                              {120, 220, 130});
+    }
+    draw_hints(app, {{"◀ ▶", "Change"},
+                     {"X", app.capture_armed ? "Press X again to delete it"
+                                             : "Delete"},
+                     {"B", "Back"}});
+    app.gfx.text(capture_date(file) + "  ·  " +
+                     trf("{} of {}", std::to_string(app.capture_cursor + 1),
+                         std::to_string(count)),
+                 kMargin, kFooterY + 26, gfx::FontSize::Small, gfx::kTextDim);
+}
+
 // What the game costs in the store the app asks, with the discount if any.
 std::string price_text(const Game& game) {
     if (game.owned || game.price < 0) return "";
@@ -3030,6 +3336,8 @@ void draw_detail(App& app) {
     app.page_hits.clear();
     if (page && app.page_view == PageView::Shot && !page->screenshots.empty())
         return draw_screenshot(app, game, *page);
+    if (app.page_view == PageView::Capture && !app.captures.empty())
+        return draw_capture(app);
 
     if (!app.skin.classic()) {  // its own picture behind it, well dimmed
         if (const Covers::Image* hero = game_hero(app, game)) {
@@ -3045,6 +3353,7 @@ void draw_detail(App& app) {
         return draw_description(app, title);
     if (app.page_view == PageView::Achievements && app.achievements)
         return draw_achievements(app, title);
+    if (app.page_view == PageView::Captures) return draw_captures(app, title);
 
     SDL_Rect cover_rect = {kGridX, 110, 520, 780};
     const Covers::Image* cover = game_poster(app, game, cover_rect.h);
@@ -3207,9 +3516,48 @@ void draw_detail(App& app) {
     if (have > 0) hints.push_back({"Y", "Description"});
     if (app.achievements && !app.achievements->all.empty())
         hints.push_back({"R", "Achievements"});
+    if (!app.captures.empty()) hints.push_back({"L", "Captures"});
     if (app.page_random) hints.push_back({"LS", "Another game"});
     hints.push_back({"B", "Back"});
     draw_hints(app, hints);
+}
+
+// Over the library when the app opens: the last game, one press away.
+void draw_resume(App& app) {
+    const int index = find_game(app, app.resume_id);
+    if (index < 0) return;
+    const Game& game = app.games[index];
+    app.hint_hits.clear();
+    app.row_hits.clear();
+    app.gfx.fill({0, 0, gfx::kWidth, gfx::kHeight}, {0, 0, 0, 170});
+    const SDL_Rect box = {430, 300, 1060, 480};
+    app.resume_box = box;
+    app.row_hits.push_back({box, 0});
+    auto solid = [](gfx::Color c) { c.a = 255; return c; };
+    app.gfx.fill(box, solid(gfx::kBg));
+    app.gfx.fill(box, gfx::kSurface);
+    app.gfx.frame(box, gfx::kFocus, 4);
+    const SDL_Rect cover = {box.x + 40, box.y + 45, 260, 390};
+    if (const Covers::Image* picture = game_poster(app, game, cover.h))
+        app.gfx.draw_texture(picture->texture, cover);
+    else
+        draw_cover_fallback(app, game, cover, gfx::FontSize::Title);
+    const int x = cover.x + cover.w + 44, w = box.x + box.w - 40 - x;
+    app.gfx.text(tr("Where you left it"), x, box.y + 50, gfx::FontSize::Small,
+                 gfx::kFocus);
+    app.gfx.text(fit_text(app, shown_name(game), gfx::FontSize::Title, w), x,
+                 box.y + 94, gfx::FontSize::Title, gfx::kText);
+    app.gfx.text(fit_text(app, played_line(app, game), gfx::FontSize::Small, w),
+                 x, box.y + 180, gfx::FontSize::Small, gfx::kTextDim);
+    const SDL_Rect button = {x, box.y + 266, w, 92};
+    app.gfx.fill(button, gfx::kAccent);
+    app.gfx.text_centered("A   " + std::string(tr("Continue")),
+                          button.x + button.w / 2, button.y + 22,
+                          gfx::FontSize::Body, gfx::kOnAccent);
+    app.gfx.text_centered(
+        fit_text(app, tr("Any other button: the library"), gfx::FontSize::Small, w),
+        button.x + button.w / 2, button.y + button.h + 26, gfx::FontSize::Small,
+        gfx::kTextDim);
 }
 
 // Source picker (card 1k): shown on Play when a console is linked and no
@@ -3334,10 +3682,10 @@ void draw_accounts(App& app) {
 
 // The rows of Settings, in the order they are listed.
 enum class SettingId {
-    Style, Look, UiLanguage, Pointer, Split, Quality, Mapping, Buttons,
-    InvertLeft, InvertRight, Curve, Deadzone, Gyro, GyroSpeed, GyroInvert,
+    Style, Look, UiLanguage, Pointer, QuickStart, Split, Quality, Profile,
+    Mapping, Buttons, SwapSticks, InvertLeft, InvertRight, Curve, Deadzone, Gyro, GyroSpeed, GyroInvert,
     Vibration, Region, Language, Volume, Pacing, Upscale, UpscaleStyle,
-    Sharpness, LinkNotice, Nexus, Players, Touch, Source, DebugHud, Accounts,
+    Sharpness, Brightness, Contrast, Saturation, Vision, LinkNotice, Nexus, Players, Touch, Source, DebugHud, Accounts,
     SignOut
 };
 
@@ -3374,6 +3722,11 @@ const char* game_setting_key(SettingId id) {
         case SettingId::GyroSpeed: return "gyro_speed";
         case SettingId::GyroInvert: return "gyro_invert";
         case SettingId::UpscaleStyle: return "upscale_style";
+        case SettingId::SwapSticks: return "swap_sticks";
+        case SettingId::Brightness: return "brightness";
+        case SettingId::Contrast: return "contrast";
+        case SettingId::Saturation: return "saturation";
+        case SettingId::Vision: return "vision";
         default: return "";
     }
 }
@@ -3383,6 +3736,7 @@ const char* setting_key(SettingId id) {
     switch (id) {
         case SettingId::UiLanguage: return "ui_language";
         case SettingId::Pointer: return "pointer";
+        case SettingId::QuickStart: return "quick_start";
         case SettingId::Split: return "split";
         case SettingId::Region: return "region";
         case SettingId::LinkNotice: return "link_notice";
@@ -3416,13 +3770,21 @@ void open_settings(App& app, Scene back, const std::string& game = "") {
 
 bool has_own_setting(const App& app, SettingId id) {
     auto own = app.game_settings.find(app.settings_game);
-    return own != app.game_settings.end() && own->contains(game_setting_key(id));
+    if (own == app.game_settings.end()) return false;
+    if (id != SettingId::Profile) return own->contains(game_setting_key(id));
+    for (const char* key : kProfileKeys)
+        if (own->contains(key)) return true;
+    return false;
 }
 
 std::vector<SettingRow> setting_rows(const App& app) {
     const Settings set = shown_settings(app);
     int changed = 0;
-    for (int to : button_map_from(set.buttons)) changed += to >= 0;
+    for (const ButtonUse& use : button_map_from(set.buttons))
+        changed += use.changed();
+    auto steps = [](int value) {
+        return (value > 0 ? "+" : "") + std::to_string(value);
+    };
     std::vector<SettingRow> rows = {
         {SettingId::Style, "Style", app.skin.name(),
          "How the library looks: shelves, carousels, grids, lists. A opens the",
@@ -3439,6 +3801,10 @@ std::vector<SettingRow> setting_rows(const App& app) {
         {SettingId::Pointer, "Mouse in the menus", tr(set.pointer ? "On" : "Off"),
          "Slide a Joy-Con 2 on its edge over the table: R or ZR click (L or ZL",
          "on the left one) and its stick goes up and down the lists."},
+        {SettingId::QuickStart, "Continue when opening",
+         tr(set.quick_start ? "On" : "Off"),
+         "When the app opens, A goes straight to the last game you played.",
+         "Any other button leaves you in the library."},
         {SettingId::Split, "TV and handheld",
          tr(set.split ? "Separate settings" : "The same settings"),
          "Separate: picture, volume, vibration, gyro and touch are kept apart",
@@ -3450,13 +3816,21 @@ std::vector<SettingRow> setting_rows(const App& app) {
          set.quality == 3
              ? "the rest come in 1080p. It takes some 14 GB an hour."
              : "Wi-Fi or docked LAN is recommended for high bitrate."},
+        {SettingId::Profile, "Controls profile",
+         app.profile_armed ? tr("Press A again to delete it")
+                           : profile_name(app, set),
+         "Buttons, sticks and motion in one go. What you change below is yours:",
+         "A keeps it with a name, to have it in any game."},
         {SettingId::Mapping, "Button layout", tr(kMappingLabels[set.mapping]),
          "Positional keeps the Switch layout under your thumbs;",
          "match labels follows the printed A/B/X/Y letters."},
         {SettingId::Buttons, "Change buttons",
          changed ? trn("change", "changes", changed) : tr("None"),
-         "Choose what each button of the Switch is in the game.",
-         "It goes on top of the button layout.", true},
+         "Choose what each button of the Switch is in the game, with turbo and",
+         "two at once. It goes on top of the button layout.", true},
+        {SettingId::SwapSticks, "Swap the sticks",
+         tr(set.swap_sticks ? "On" : "Off"),
+         "Each stick does what the other one would.", ""},
         {SettingId::InvertLeft, "Invert left stick",
          tr(kInvertLabels[set.invert_left]),
          "The game gets the left stick the other way round.", ""},
@@ -3505,6 +3879,19 @@ std::vector<SettingRow> setting_rows(const App& app) {
         {SettingId::Sharpness, "Sharpness", tr(kSharpnessLabels[set.sharpness]),
          "Sharpens the streamed image, which is a touch soft at",
          "cloud bitrates. Low is subtle; High can ring on edges."},
+        {SettingId::Brightness, "Brightness", steps(set.look.brightness),
+         "Of the game's video. 0 leaves it as it comes.",
+         "While playing, the menu changes it only for that game."},
+        {SettingId::Contrast, "Contrast", steps(set.look.contrast),
+         "Of the game's video. 0 leaves it as it comes.",
+         "While playing, the menu changes it only for that game."},
+        {SettingId::Saturation, "Saturation", steps(set.look.saturation),
+         "Of the game's video. 0 leaves it as it comes.",
+         "While playing, the menu changes it only for that game."},
+        {SettingId::Vision, "Colour blindness",
+         tr(kVisionLabels[set.look.vision]),
+         "Moves the colours that are hard to tell apart to others that are not.",
+         "Protanopia: red; deuteranopia: green; tritanopia: blue."},
         {SettingId::LinkNotice, "Weak connection notice",
          tr(set.link_notice ? "On" : "Off"),
          "Says it over the game when the network is losing picture or sound,",
@@ -3535,7 +3922,8 @@ std::vector<SettingRow> setting_rows(const App& app) {
     if (!app.settings_game.empty()) {
         rows.erase(std::remove_if(rows.begin(), rows.end(),
                                   [](const SettingRow& row) {
-                                      return !*game_setting_key(row.id);
+                                      return row.id != SettingId::Profile &&
+                                             !*game_setting_key(row.id);
                                   }),
                    rows.end());
         for (SettingRow& row : rows)
@@ -3807,6 +4195,14 @@ void draw_settings(App& app) {
         hints[0] = {"A", "Open", true};
     else if (current.id == SettingId::Style)
         hints.insert(hints.begin(), {"A", "All styles", true});
+    else if (current.id == SettingId::Profile) {
+        const auto all = control_profiles(app);
+        const int now = profile_of(all, shown_settings(app));
+        if (now < 0)
+            hints.insert(hints.begin(), {"A", "Save with a name", true});
+        else if (all[now].own)
+            hints.insert(hints.begin(), {"A", "Delete", true});
+    }
     if (has_own_setting(app, current.id))
         hints.insert(hints.begin() + 1, {"X", "As in general"});
     if (app.settings.split)
@@ -3819,6 +4215,43 @@ void draw_settings(App& app) {
 }
 
 // What the controller does in the game, with these settings.
+// A on the profile's row: what there is gets a name, or one of the player's is
+// deleted the second time.
+void keep_profile(App& app) {
+    const Settings set = shown_settings(app);
+    const auto all = control_profiles(app);
+    const int now = profile_of(all, set);
+    if (now >= 0) {
+        if (!all[now].own) return;
+        if (!app.profile_armed) {
+            app.profile_armed = true;
+            return;
+        }
+        app.profile_armed = false;
+        for (auto one = app.own_profiles.begin(); one != app.own_profiles.end();
+             ++one)
+            if (one->name == all[now].name) {
+                app.own_profiles.erase(one);
+                break;
+            }
+        save_own_profiles(app);
+        return;
+    }
+    bool accepted = false;
+    const std::string name =
+        keyboard_input("", "A name for these controls", &accepted);
+    if (!accepted || name.find_first_not_of(' ') == std::string::npos) return;
+    ControlProfile mine{name, json::object(), true};
+    const json values = settings_json(set);
+    for (const char* key : kProfileKeys) mine.set[key] = values[key];
+    auto same = std::find_if(
+        app.own_profiles.begin(), app.own_profiles.end(),
+        [&name](const ControlProfile& one) { return one.name == name; });
+    if (same != app.own_profiles.end()) *same = mine;
+    else app.own_profiles.push_back(mine);
+    save_own_profiles(app);
+}
+
 PadShape pad_shape(const Settings& set) {
     PadShape shape;
     shape.mapping = set.mapping;
@@ -3828,6 +4261,7 @@ PadShape pad_shape(const Settings& set) {
     shape.invert_left = set.invert_left;
     shape.invert_right = set.invert_right;
     shape.nexus = set.nexus;
+    shape.swap_sticks = set.swap_sticks;
     return shape;
 }
 
@@ -3845,7 +4279,7 @@ void draw_buttons(App& app) {
         const SDL_Rect row = {120 + i / kRows * (kW + 40),
                               160 + i % kRows * kPitch, kW, 72};
         const bool focused = i == app.buttons_cursor;
-        const bool changed = shape.buttons[i] >= 0;
+        const ButtonUse& use = shape.buttons[i];
         app.row_hits.push_back({row, i});
         app.gfx.fill(row, focused ? gfx::kSurfaceHi : gfx::kSurface);
         if (focused) {
@@ -3854,12 +4288,14 @@ void draw_buttons(App& app) {
         }
         app.gfx.text(tr(kPadLabels[i]), row.x + 40, row.y + 14,
                      gfx::FontSize::Body, gfx::kText);
-        const std::string value =
+        std::string value =
             tr(kXboxLabels[static_cast<int>(xbox_button(shape, i))]);
+        if (use.also >= 0) value += std::string(" + ") + tr(kXboxLabels[use.also]);
+        if (use.turbo) value += std::string("  ·  ") + tr("Turbo");
         const int vx = row.x + row.w - 60 -
                        app.gfx.text_width(value, gfx::FontSize::Body);
         app.gfx.text(value, vx, row.y + 14, gfx::FontSize::Body,
-                     changed   ? gfx::kWarn
+                     use.changed() ? gfx::kWarn
                      : focused ? gfx::kFocus
                                : gfx::kAccent);
         if (!focused) continue;
@@ -3870,11 +4306,13 @@ void draw_buttons(App& app) {
         app.row_hits.push_back({{vx - 80, row.y, 70, row.h}, i, -1});
     }
     app.gfx.text(tr("On the left the Switch's button; on the right, what the "
-                    "game gets. The combinations of this app (leave, menu) "
-                    "stay where they are."),
+                    "game gets. Turbo presses it again and again while it is "
+                    "held; a second button goes down with the first."),
                  120, 860, gfx::FontSize::Small, gfx::kTextDim);
-    std::vector<Hint> hints = {{"◀ ▶", "Change"}};
-    if (shape.buttons[app.buttons_cursor] >= 0)
+    std::vector<Hint> hints = {{"◀ ▶", "Change"},
+                               {"A", "Turbo"},
+                               {"ZR", "Second button"}};
+    if (shape.buttons[app.buttons_cursor].changed())
         hints.push_back({"X", "As it was"});
     if (shape.buttons != no_button_changes())
         hints.push_back({"Y", "All as they were"});
@@ -4118,9 +4556,16 @@ void draw_connecting(App& app, const std::string& status, int step, int wait,
                                       StorePages::State::Loading;
     view.boxed = is_game;
     const int hero = game.hero_url.empty() ? 0 : 1;
+    // First the player's own, the newest of them.
+    std::vector<const CaptureFile*> own;
+    for (const CaptureFile& file : app.captures)
+        if (!file.clip && own.size() < 4) own.push_back(&file);
+    const int mine = static_cast<int>(own.size());
     view.pictures =
-        hero + (page ? std::min<int>(page->screenshots.size(), 8) : 0);
-    view.picture = [&](int index) {
+        mine + hero + (page ? std::min<int>(page->screenshots.size(), 8) : 0);
+    view.picture = [&, mine](int index) {
+        if (index < mine) return capture_picture(app, *own[index], true);
+        index -= mine;
         return index < hero ? game_hero(app, game)
                             : screenshot(app, game, *page, index - hero, true);
     };
@@ -4756,6 +5201,54 @@ void press_page_button(App& app, const Game& game) {
     }
 }
 
+// The same for the captures, all of them or the one being seen.
+void update_captures(App& app, const Input& input) {
+    int& at = app.capture_cursor;
+    const int count = static_cast<int>(app.captures.size());
+    const bool one = app.page_view == PageView::Capture;
+    const int was = at;
+    if (input.b || count == 0) {
+        app.capture_armed = false;
+        app.page_view = one && count > 0 ? PageView::Captures : PageView::Page;
+        return;
+    }
+    if (input.x) {
+        if (!app.capture_armed) {
+            app.capture_armed = true;
+            return;
+        }
+        app.capture_armed = false;
+        if (remove_capture(app.captures[at]))
+            app.captures.erase(app.captures.begin() + at);
+        at = std::clamp(at, 0, std::max(0, count - 2));
+        if (app.captures.empty()) app.page_view = PageView::Page;
+        return;
+    }
+    if (one) {
+        const int step = (input.right || input.r || input.swipe_cols > 0) -
+                         (input.left || input.l || input.swipe_cols < 0);
+        at = (at + step + count) % count;
+        if (input.a || input.touch) app.page_view = PageView::Captures;
+    } else {
+        at = std::clamp(at + input.right - input.left +
+                            (input.down - input.up + input.swipe_rows +
+                             (input.r - input.l) * kCaptureRows) *
+                                kCaptureColumns,
+                        0, count - 1);
+        bool open = input.a;
+        const SDL_Point finger = {input.touch_x, input.touch_y};
+        if (input.touch)
+            for (const App::PageHit& hit : app.page_hits)
+                if (SDL_PointInRect(&finger, &hit.rect)) {
+                    at = std::min(hit.index, count - 1);
+                    open = true;
+                }
+        if (open) app.page_view = PageView::Capture;
+    }
+    if (at != was || (app.page_view == PageView::Capture) != one)
+        app.capture_armed = false;
+}
+
 // One frame of input for the page and what opens over it.
 void update_detail(App& app, Input input, SDL_Joystick* joystick) {
     repeat_held(app, joystick, input);
@@ -4788,6 +5281,9 @@ void update_detail(App& app, Input input, SDL_Joystick* joystick) {
         if (input.b || input.a || count == 0) app.page_view = PageView::Page;
         return;
     }
+    if (app.page_view == PageView::Captures ||
+        app.page_view == PageView::Capture)
+        return update_captures(app, input);
     if (app.page_view == PageView::Text) {
         app.page_scroll += input.down - input.up + input.swipe_rows * 8 +
                            (input.r - input.l) * (kTextLines - 2);
@@ -4821,6 +5317,12 @@ void update_detail(App& app, Input input, SDL_Joystick* joystick) {
         app.page_view = PageView::Achievements;
         return;
     }
+    if (input.l && !app.captures.empty()) {
+        app.capture_cursor = 0;
+        app.capture_armed = false;
+        app.page_view = PageView::Captures;
+        return;
+    }
     if (input.minus) return open_settings(app, Scene::Detail, game->title_id);
     if (input.x) {  // as in the library
         toggle_favorite(app, game->title_id);
@@ -4838,80 +5340,43 @@ void update_detail(App& app, Input input, SDL_Joystick* joystick) {
     else press_page_button(app, *game);
 }
 
-// ---- the menu over a game ------------------------------------------------------
+#ifdef GNX_NATIVE_STREAM
+// ---- over a game ---------------------------------------------------------------
 
-enum class MenuRow {
-    Resume, Volume, Sharpness, Vibration, Buttons, Stats, XboxButton, Leave,
-    Upscale, UpscaleStyle, Gyro  // kMenuOrder says where each one goes
-};
-constexpr MenuRow kMenuOrder[] = {
-    MenuRow::Resume, MenuRow::Volume,
-#if !defined(__SWITCH__) || defined(__SWITCH2__)  // as kCanUpscale
-    MenuRow::Upscale, MenuRow::UpscaleStyle,
+bool battery_charging() {
+#ifdef __SWITCH__
+    static Uint32 next = 0;
+    static bool charging = false;
+    if (static_cast<Sint32>(SDL_GetTicks() - next) >= 0) {
+        next = SDL_GetTicks() + 5000;
+        PsmChargerType type = PsmChargerType_Unconnected;
+        charging = battery_percent() >= 0 &&  // which opens the service
+                   R_SUCCEEDED(psmGetChargerType(&type)) &&
+                   type != PsmChargerType_Unconnected;
+    }
+    return charging;
+#else
+    return false;
 #endif
-    MenuRow::Sharpness, MenuRow::Gyro, MenuRow::Vibration, MenuRow::Buttons,
-    MenuRow::Stats,
-    MenuRow::XboxButton, MenuRow::Leave};
-constexpr int kMenuRows = static_cast<int>(std::size(kMenuOrder));
+}
 
-// What it says: where it is, and the row chosen between its neighbours. It has
-// four short lines, the room there is over the video.
-std::string menu_text(const App& app) {
+// Something the player did, said for a moment over the game.
+void tell(App& app, const std::string& text, layer::Icon icon,
+          Uint32 time = 2500) {
+    app.menu.note = text;
+    app.menu.note_icon = icon;
+    app.menu.note_until = SDL_GetTicks() + time;
+    app.menu.changed = true;
+}
+
+// What the settings of the game say, to the stream that is on.
+void apply_play_settings(App& app) {
     const Settings& set = app.play_settings;
-    auto row_text = [&](int index, int line) {
-        const bool chosen = line == 2;
-        const char* other = app.menu.pointed == line ? "» " : "   ";
-        std::string label, value;
-        switch (kMenuOrder[index]) {
-            case MenuRow::Resume: label = tr("Back to the game"); break;
-            case MenuRow::Volume:
-                label = tr("Volume");
-                value = std::to_string(
-                            static_cast<int>(set.volume * 100 + 0.5f)) + "%";
-                break;
-            case MenuRow::Upscale:
-                label = tr("Upscaling");
-                value = tr(kUpscaleLabels[set.upscale]);
-                break;
-            case MenuRow::UpscaleStyle:
-                label = tr("Upscaling style");
-                value = tr(kUpscaleStyleLabels[set.upscale_style]);
-                break;
-            case MenuRow::Gyro:
-                label = tr("Aim by moving");
-                value = tr(kGyroLabels[set.gyro]);
-                break;
-            case MenuRow::Sharpness:
-                label = tr("Sharpness");
-                value = tr(kSharpnessLabels[set.sharpness]);
-                break;
-            case MenuRow::Vibration:
-                label = tr("Vibration");
-                value = tr(kVibrationLabels[set.vibration]);
-                break;
-            case MenuRow::Buttons:
-                label = tr("Button layout");
-                value = set.mapping == 0 ? "A = B" : "A = A";
-                break;
-            case MenuRow::Stats:
-                label = tr("Debug HUD");
-                value = tr(app.settings.debug_hud ? "On" : "Off");
-                break;
-            case MenuRow::XboxButton: label = tr("Press the Xbox button"); break;
-            case MenuRow::Leave: label = tr("Leave the game"); break;
-        }
-        if (value.empty()) return (chosen ? "> " : other) + label;
-        return chosen ? "> " + label + "  < " + value + " >"
-                      : other + label + ": " + value;
-    };
-    const int row = app.menu.row;
-    const int battery = battery_percent();
-    return clock_text() +
-           (battery < 0 ? std::string()
-                        : "    " + trf("Battery {} %", std::to_string(battery))) +
-           "    " + std::to_string(row + 1) + "/" + std::to_string(kMenuRows) +
-           "\n" + row_text((row + kMenuRows - 1) % kMenuRows, 1) + "\n" +
-           row_text(row, 2) + "\n" + row_text((row + 1) % kMenuRows, 3);
+    app.engine->change_audio_gain(set.volume);
+    app.engine->change_sharpness(set.sharpness);
+    app.engine->set_upscale(kUpscaleLines[set.upscale], set.upscale_style == 1);
+    app.engine->set_look(set.look);
+    app.menu.changed = true;
 }
 
 // Keeps a setting changed from the menu where it came from: in the game's own,
@@ -4926,86 +5391,724 @@ void keep_play_setting(App& app, const std::string& key) {
     }
 }
 
-// One frame of input for the menu. True: leave the game.
-bool update_menu(App& app, Input input) {
-    StreamMenu& menu = app.menu;
-    Settings& set = app.play_settings;
-    menu.pointed = -1;
-    if (app.pointer.shown()) {
-        // The panel is in the corner, with its four lines: see kHudQuad.
-        const int x = app.pointer.x(), y = app.pointer.y();
-        if (x >= 19 && x < 576 && y >= 19 && y < 184)
-            menu.pointed = std::clamp((y - 19) / 40, 0, 3);
-        if (input.pointer) {
-            if (menu.pointed == 1) input.up = true;
-            else if (menu.pointed == 3) input.down = true;
-            else if (menu.pointed == 2) input.a = true;
+// The memory there is for the last half minute: an app opened from the album
+// has much less.
+size_t clip_room() {
+    std::uint64_t total = 0;
+#ifdef __SWITCH__
+    if (R_FAILED(svcGetInfo(&total, InfoType_TotalMemorySize,
+                            CUR_PROCESS_HANDLE, 0)))
+        total = 0;
+#endif
+    return (total > (std::uint64_t{2} << 30) ? 160 : 40) * size_t{1024 * 1024};
+}
+
+void set_clips(App& app, bool on) {
+    app.play_settings.clips = on;
+    keep_play_setting(app, "clips");
+    if (on) app.engine->keep_clips(30, clip_room());
+    else app.engine->drop_clips();
+}
+
+void take_screenshot(App& app) {
+    auto frame = app.engine->grab_frame();
+    if (!frame) return tell(app, tr("There is no picture yet"),
+                            layer::Icon::Camera);
+    app.capturer->save_picture(app.launch_game.title_id, std::move(frame));
+}
+
+void save_clip(App& app) {
+    if (!app.engine->keeps_clips()) {
+        set_clips(app, true);
+        return tell(app, tr("From now on the last 30 seconds are kept: ask again "
+                            "to save them"),
+                    layer::Icon::Film, 5000);
+    }
+    if (app.capturer->busy())
+        return tell(app, tr("Still saving the last one"), layer::Icon::Film);
+    Clip clip = app.engine->take_clip();
+    if (clip.video.empty())
+        return tell(app, tr("There is nothing to save yet"), layer::Icon::Film);
+    app.capturer->save_clip(app.launch_game.title_id, std::move(clip),
+                            app.engine->grab_frame());
+    tell(app, tr("Saving the last seconds..."), layer::Icon::Film, 8000);
+}
+
+void toggle_panel(App& app) {
+    app.play_settings.panel = !app.play_settings.panel;
+    keep_play_setting(app, "panel");
+    app.menu.changed = true;
+}
+
+void change_volume(App& app, int step, bool round) {
+    float& volume = app.play_settings.volume;
+    volume = round && volume >= 4.0f
+                 ? 0.5f
+                 : std::clamp(volume + step * 0.5f, 0.5f, 4.0f);
+    keep_play_setting(app, "volume");
+    app.engine->change_audio_gain(volume);
+}
+
+std::string volume_text(const Settings& set) {
+    return std::to_string(static_cast<int>(set.volume * 100 + 0.5f)) + "%";
+}
+
+std::string pinned_id(const App& app) {
+    auto found = app.pinned.find(app.launch_game.title_id);
+    return found != app.pinned.end() && found->is_string()
+               ? found->get<std::string>()
+               : "";
+}
+
+void pin_achievement(App& app, const std::string& id) {
+    if (id.empty()) app.pinned.erase(app.launch_game.title_id);
+    else app.pinned[app.launch_game.title_id] = id;
+    std::ofstream(user_path("pinned.json"), std::ios::trunc) << app.pinned.dump();
+}
+
+// One of them as it is shown. Its picture is only asked for if it is wanted.
+AchievementView achievement_view(App& app, const Achievement& one, bool picture) {
+    const bool hidden = one.secret && !one.unlocked;
+    AchievementView view;
+    view.name = hidden ? std::string(tr("Secret achievement")) : one.name;
+    view.about = hidden ? std::string(tr("Keep playing to find out"))
+                        : one.description;
+    view.percent = one.percent;
+    view.score = one.score;
+    view.unlocked = one.unlocked;
+    if (picture && !one.icon.empty())
+        view.picture = app.companion->picture(
+            "ach." + std::to_string(std::hash<std::string>{}(one.icon)),
+            one.icon, 128);
+    return view;
+}
+
+// Those still to get, the nearest first.
+std::vector<const Achievement*> left_to_get(const AchievementList& list) {
+    std::vector<const Achievement*> left;
+    for (const Achievement& one : list.all)
+        if (!one.unlocked) left.push_back(&one);
+    std::stable_sort(left.begin(), left.end(),
+                     [](const Achievement* a, const Achievement* b) {
+                         return a->percent > b->percent;
+                     });
+    return left;
+}
+
+// ---- the menu's rows
+
+enum class PlayRow {
+    Resume, Panel, Screenshot, SaveClip, KeepClips, XboxButton, Leave,
+    Volume, Upscale, UpscaleStyle, Sharpness, Brightness, Contrast, Saturation,
+    Vision,
+    Profile, Gyro, Mapping, Vibration, SwapSticks,
+    Clock, Battery, Time, Link, Pinned, WonNotice, Strength, Corner, Stats,
+    Achievement
+};
+enum PlayTab { kTabGame, kTabPicture, kTabControls, kTabWidgets, kTabWon, kPlayTabs };
+
+struct PlayEntry {
+    PlayRow id;
+    MenuRowView view;
+    std::string achievement;  // its id, for those
+};
+
+std::vector<PlayEntry> play_entries(App& app, int tab) {
+    using layer::Icon;
+    const Settings& set = app.play_settings;
+    std::vector<PlayEntry> rows;
+    auto add = [&rows](PlayRow id, Icon icon, const std::string& label,
+                       const std::string& value, const std::string& help) {
+        PlayEntry entry;
+        entry.id = id;
+        entry.view.icon = icon;
+        entry.view.label = label;
+        entry.view.value = value;
+        entry.view.help = help;
+        rows.push_back(std::move(entry));
+    };
+    auto on_off = [](bool on) { return std::string(tr(on ? "On" : "Off")); };
+    auto steps = [](int value) {
+        return (value > 0 ? "+" : "") + std::to_string(value);
+    };
+    switch (tab) {
+        case kTabGame:
+            add(PlayRow::Resume, Icon::Back, tr("Back to the game"), "",
+                tr("Closes this menu."));
+            add(PlayRow::Panel, Icon::Panel, tr("Panel"), on_off(set.panel),
+                tr("The game gets smaller, with achievements, clock and battery "
+                   "around it."));
+            add(PlayRow::Screenshot, Icon::Camera, tr("Take a screenshot"), "",
+                tr("Saved clean, without menus. It is then on the game's page."));
+            add(PlayRow::SaveClip, Icon::Film, tr("Save the last 30 seconds"), "",
+                set.clips ? tr("A video with sound, as it came from Xbox, on the "
+                               "card.")
+                          : tr("It begins to keep them the first time you ask."));
+            add(PlayRow::KeepClips, Icon::Timer, tr("Keep the last 30 seconds"),
+                on_off(set.clips),
+                tr("They are kept in memory only, until you ask to save them."));
+            add(PlayRow::XboxButton, Icon::Guide, tr("Press the Xbox button"), "",
+                tr("The guide of the Xbox opens over the game."));
+            add(PlayRow::Leave, Icon::Exit, tr("Leave the game"), "",
+                tr("Back to the library. Holding − and + does it too."));
+            break;
+        case kTabPicture:
+            add(PlayRow::Volume, Icon::Volume, tr("Volume"), volume_text(set),
+                tr("Of the game, on top of the console's own."));
+            if (kCanUpscale) {
+                add(PlayRow::Upscale, Icon::Picture, tr("Upscaling"),
+                    tr(kUpscaleLabels[set.upscale]),
+                    tr("Redraws the video with more lines (FSR 1) for a 1440p or "
+                       "4K TV."));
+                if (set.upscale != 0)
+                    add(PlayRow::UpscaleStyle, Icon::Picture,
+                        tr("Upscaling style"),
+                        tr(kUpscaleStyleLabels[set.upscale_style]),
+                        tr("Textured keeps the grain of things, and the noise of "
+                           "the video."));
+            }
+            add(PlayRow::Sharpness, Icon::Picture, tr("Sharpness"),
+                tr(kSharpnessLabels[set.sharpness]),
+                tr("Low is subtle; High can ring on edges."));
+            add(PlayRow::Brightness, Icon::Sliders, tr("Brightness"),
+                steps(set.look.brightness), tr("Only for this game."));
+            add(PlayRow::Contrast, Icon::Sliders, tr("Contrast"),
+                steps(set.look.contrast), tr("Only for this game."));
+            add(PlayRow::Saturation, Icon::Sliders, tr("Saturation"),
+                steps(set.look.saturation), tr("Only for this game."));
+            add(PlayRow::Vision, Icon::Person, tr("Colour blindness"),
+                tr(kVisionLabels[set.look.vision]),
+                tr("Protanopia: red; deuteranopia: green; tritanopia: blue. Only "
+                   "for this game."));
+            break;
+        case kTabControls:
+            add(PlayRow::Profile, Icon::Gamepad, tr("Controls profile"),
+                profile_name(app, set),
+                tr("Buttons, sticks and motion in one go, only for this game. "
+                   "Your own ones are made in Settings."));
+            add(PlayRow::Gyro, Icon::Gamepad, tr("Aim by moving"),
+                tr(kGyroLabels[set.gyro]),
+                tr("Turning the controller, or the console, moves the right "
+                   "stick."));
+            add(PlayRow::Mapping, Icon::Gamepad, tr("Button layout"),
+                set.mapping == 0 ? "A = B" : "A = A",
+                tr("By position, or by the letters on the buttons."));
+            add(PlayRow::SwapSticks, Icon::Gamepad, tr("Swap the sticks"),
+                on_off(set.swap_sticks),
+                tr("Each stick does what the other one would."));
+            add(PlayRow::Vibration, Icon::Gamepad, tr("Vibration"),
+                tr(kVibrationLabels[set.vibration]),
+                tr("Rumble intensity for the game's vibration effects."));
+            break;
+        case kTabWidgets:
+            add(PlayRow::Clock, Icon::Clock, tr("Clock"), on_off(set.show_clock),
+                tr("Over the game, small, in a corner."));
+            add(PlayRow::Battery, Icon::Battery, tr("Battery"),
+                on_off(set.show_battery), tr("Over the game, small, in a corner."));
+            add(PlayRow::Time, Icon::Timer, tr("Time played"),
+                on_off(set.show_time), tr("Since the game began today."));
+            add(PlayRow::Link, Icon::Signal, tr("Connection"),
+                on_off(set.show_link), tr("How well the video is arriving."));
+            add(PlayRow::Pinned, Icon::Pin, tr("Pinned achievement"),
+                on_off(set.show_pinned),
+                tr("The one you choose in Achievements, with how far it is."));
+            add(PlayRow::WonNotice, Icon::Trophy, tr("Achievement notices"),
+                on_off(set.won_notice),
+                tr("Xbox is asked once a minute: it can come a little late."));
+            add(PlayRow::Strength, Icon::Widgets, tr("Widgets' look"),
+                tr(kStrengthLabels[set.widget_strength]),
+                tr("How much they let the game be seen."));
+            add(PlayRow::Corner, Icon::Widgets, tr("Corner"),
+                tr(kCornerLabels[set.widget_corner]), tr("Where they are."));
+            add(PlayRow::Stats, Icon::Sliders, tr("Debug HUD"),
+                on_off(app.settings.debug_hud != 0),
+                tr("Resolution, frames, bitrate and loss. Also with ZL + ZR + −."));
+            break;
+        case kTabWon: {
+            const auto list = app.companion->achievements();
+            if (!list) break;
+            const std::string pinned = pinned_id(app);
+            for (const Achievement* one : left_to_get(*list)) {
+                const AchievementView view = achievement_view(app, *one, false);
+                add(PlayRow::Achievement, Icon::Trophy, view.name, "",
+                    view.about);
+                MenuRowView& row = rows.back().view;
+                rows.back().achievement = one->id;
+                if (one->percent > 0) row.percent = one->percent;
+                row.marked = !one->id.empty() && one->id == pinned;
+            }
+            std::stable_partition(rows.begin(), rows.end(),
+                                  [](const PlayEntry& one) {
+                                      return one.view.marked;
+                                  });
+            break;
         }
     }
-    menu.row = (menu.row + (input.down ? 1 : 0) - (input.up ? 1 : 0) +
-                kMenuRows) % kMenuRows;
-    const MenuRow row = kMenuOrder[menu.row];
-    const bool acts = row == MenuRow::Resume || row == MenuRow::XboxButton ||
-                      row == MenuRow::Leave;
-    // On a row with a value A goes to the next one.
-    const int step = acts ? 0 : (input.right || input.a ? 1 : 0) -
-                                (input.left ? 1 : 0);
+    return rows;
+}
+
+// Does what a row does. True: leave the game.
+bool use_row(App& app, const PlayEntry& row, int step, bool with_a) {
+    StreamMenu& menu = app.menu;
+    Settings& set = app.play_settings;
     auto turn = [step](int& value, int count) {
         value = (value + step + count) % count;
     };
-    bool close = input.b;
-    if (step != 0) {
-        switch (row) {
-            case MenuRow::Volume:
-                // A comes round, for who has only that.
-                set.volume = input.a && set.volume >= 4.0f
-                                 ? 0.5f
-                                 : std::clamp(set.volume + step * 0.5f, 0.5f,
-                                              4.0f);
-                keep_play_setting(app, "volume");
-                break;
-            case MenuRow::Upscale:
-                turn(set.upscale, kUpscaleLevels);
-                keep_play_setting(app, "upscale");
-                break;
-            case MenuRow::UpscaleStyle:
-                turn(set.upscale_style, 2);
-                keep_play_setting(app, "upscale_style");
-                break;
-            case MenuRow::Gyro:
-                turn(set.gyro, kGyroModes);
-                keep_play_setting(app, "gyro");
-                break;
-            case MenuRow::Sharpness:
-                turn(set.sharpness, 4);
-                keep_play_setting(app, "sharpness");
-                break;
-            case MenuRow::Vibration:
-                turn(set.vibration, kVibrationLevels);
-                keep_play_setting(app, "vibration");
-                break;
-            case MenuRow::Buttons:
-                turn(set.mapping, 2);
-                keep_play_setting(app, "mapping");
-                break;
-            case MenuRow::Stats:
-                turn(app.settings.debug_hud, 2);
-                save_settings(app.settings);
-                break;
-            default: break;
-        }
-    } else if (acts && input.a) {
-        if (row == MenuRow::Leave) return true;
-        if (row == MenuRow::XboxButton)
-            menu.nexus_until = SDL_GetTicks() + 200;
-        close = true;
-    }
-    if (close) {
+    auto flip = [&](bool& value, const char* key) {
+        value = !value;
+        keep_play_setting(app, key);
+    };
+    // The picture's colours are each game's: what is dark in one is not in
+    // another.
+    auto own = [&](const char* key) {
+        change_game_setting(app, app.launch_game.title_id, key, &set);
+        app.engine->set_look(set.look);
+    };
+    auto shade = [&](int& value, const char* key) {
+        value = with_a && value >= 2 ? -2 : std::clamp(value + step, -2, 2);
+        own(key);
+    };
+    auto close = [&menu] {
         menu.open = false;
         menu.swallow = true;
+    };
+    menu.changed = true;
+    if (row.view.value.empty() && !with_a) return false;
+    switch (row.id) {
+        case PlayRow::Resume: close(); break;
+        case PlayRow::Panel: toggle_panel(app); break;
+        case PlayRow::Screenshot: close(); take_screenshot(app); break;
+        case PlayRow::SaveClip: close(); save_clip(app); break;
+        case PlayRow::KeepClips: set_clips(app, !set.clips); break;
+        case PlayRow::XboxButton:
+            menu.nexus_until = SDL_GetTicks() + 200;
+            close();
+            break;
+        case PlayRow::Leave: return true;
+        case PlayRow::Volume: change_volume(app, step, with_a); break;
+        case PlayRow::Upscale:
+            turn(set.upscale, kUpscaleLevels);
+            keep_play_setting(app, "upscale");
+            apply_play_settings(app);
+            break;
+        case PlayRow::UpscaleStyle:
+            turn(set.upscale_style, 2);
+            keep_play_setting(app, "upscale_style");
+            apply_play_settings(app);
+            break;
+        case PlayRow::Sharpness:
+            turn(set.sharpness, 4);
+            keep_play_setting(app, "sharpness");
+            apply_play_settings(app);
+            break;
+        case PlayRow::Brightness: shade(set.look.brightness, "brightness"); break;
+        case PlayRow::Contrast: shade(set.look.contrast, "contrast"); break;
+        case PlayRow::Saturation: shade(set.look.saturation, "saturation"); break;
+        case PlayRow::Vision:
+            turn(set.look.vision, kVisions);
+            own("vision");
+            break;
+        case PlayRow::Profile: {
+            const auto all = control_profiles(app);
+            const ControlProfile& next = next_profile(all, set, step);
+            change_settings(app, app.launch_game.title_id, next.set, false);
+            set = settings_from(next.set, set);
+            break;
+        }
+        case PlayRow::Gyro:
+            turn(set.gyro, kGyroModes);
+            keep_play_setting(app, "gyro");
+            break;
+        case PlayRow::Mapping:
+            turn(set.mapping, 2);
+            keep_play_setting(app, "mapping");
+            break;
+        case PlayRow::SwapSticks: flip(set.swap_sticks, "swap_sticks"); break;
+        case PlayRow::Vibration:
+            turn(set.vibration, kVibrationLevels);
+            keep_play_setting(app, "vibration");
+            break;
+        case PlayRow::Clock: flip(set.show_clock, "show_clock"); break;
+        case PlayRow::Battery: flip(set.show_battery, "show_battery"); break;
+        case PlayRow::Time: flip(set.show_time, "show_time"); break;
+        case PlayRow::Link: flip(set.show_link, "show_link"); break;
+        case PlayRow::Pinned: flip(set.show_pinned, "show_pinned"); break;
+        case PlayRow::WonNotice: flip(set.won_notice, "won_notice"); break;
+        case PlayRow::Strength:
+            turn(set.widget_strength, kStrengths);
+            keep_play_setting(app, "widget_strength");
+            break;
+        case PlayRow::Corner:
+            turn(set.widget_corner, kCorners);
+            keep_play_setting(app, "widget_corner");
+            break;
+        case PlayRow::Stats:
+            app.settings.debug_hud = app.settings.debug_hud ? 0 : 1;
+            save_settings(app.settings);
+            break;
+        case PlayRow::Achievement:
+            if (row.achievement.empty()) break;  // it cannot be told apart
+            pin_achievement(app, row.view.marked ? "" : row.achievement);
+            menu.row = 0;  // the pinned one is the first
+            break;
     }
     return false;
 }
+
+void open_menu(App& app, int tab, int row) {
+    StreamMenu& menu = app.menu;
+    menu.open = true;
+    menu.tab = tab;
+    menu.row = row;
+    menu.swallow = menu.changed = true;
+    menu.note_until = SDL_GetTicks();
+    menu.hits.clear();
+    if (app.settings.tips) {  // found: it needs no more telling
+        app.settings.tips = false;
+        save_settings(app.settings);
+    }
+}
+
+// The player's finger is not the game's any more.
+void lift_finger(App& app) {
+    if (!app.finger_in_game) return;
+    app.touches.push_back({xcloud::TouchEvent::Up, 0, 0});
+    app.finger_in_game = false;
+}
+
+// One frame of input for the menu. True: leave the game.
+bool update_menu(App& app, Input input) {
+    StreamMenu& menu = app.menu;
+    auto go_to = [&menu](int tab) {
+        menu.tab = (tab + kPlayTabs) % kPlayTabs;
+        menu.row = 0;
+        menu.changed = true;
+    };
+    int step = (input.right || input.a ? 1 : 0) - (input.left ? 1 : 0);
+    bool with_a = input.a;
+    if (input.l || input.r || input.swipe_cols)
+        go_to(menu.tab + (input.r || input.swipe_cols > 0 ? 1 : -1));
+    const std::vector<PlayEntry> rows = play_entries(app, menu.tab);
+    const int count = static_cast<int>(rows.size());
+    const int was = menu.row;
+    if (count > 0)
+        menu.row = (menu.row + (input.down ? 1 : 0) - (input.up ? 1 : 0) + count) %
+                   count;
+    if (input.swipe_rows && count > 0)
+        menu.row = std::clamp(menu.row + input.swipe_rows * 4, 0, count - 1);
+    if (input.touch) {
+        const SDL_Point at = {input.touch_x, input.touch_y};
+        for (auto hit = menu.hits.rbegin(); hit != menu.hits.rend(); ++hit) {
+            if (!SDL_PointInRect(&at, &hit->rect)) continue;
+            if (hit->what == OverlayHit::Tab) {
+                go_to(hit->index);
+                return false;
+            }
+            if (hit->what != OverlayHit::Row || hit->index >= count) break;
+            // With a finger, the first tap only goes to it.
+            if (menu.row == hit->index || input.pointer) {
+                step = hit->step ? hit->step : 1;
+                with_a = step > 0;
+            }
+            menu.row = hit->index;
+            break;
+        }
+    }
+    if (menu.row != was) menu.changed = true;
+    if (input.b) {
+        menu.open = false;
+        menu.swallow = menu.changed = true;
+        return false;
+    }
+    if (step == 0 || count == 0) return false;
+    return use_row(app, rows[std::clamp(menu.row, 0, count - 1)], step, with_a);
+}
+
+// ---- the wheel of shortcuts
+
+enum class Shortcut { Panel, Screenshot, Clip, Louder, Menu, Quieter, Xbox, Leave };
+constexpr int kShortcuts = 8;  // clockwise from the top
+
+void use_shortcut(App& app, Shortcut what) {
+    switch (what) {
+        case Shortcut::Panel: toggle_panel(app); break;
+        case Shortcut::Screenshot: take_screenshot(app); break;
+        case Shortcut::Clip: save_clip(app); break;
+        case Shortcut::Louder:
+        case Shortcut::Quieter:
+            change_volume(app, what == Shortcut::Louder ? 1 : -1, false);
+            tell(app, std::string(tr("Volume")) + "  " +
+                          volume_text(app.play_settings),
+                 layer::Icon::Volume);
+            break;
+        case Shortcut::Menu: open_menu(app, kTabGame, 0); break;
+        case Shortcut::Xbox: app.menu.nexus_until = SDL_GetTicks() + 200; break;
+        case Shortcut::Leave: {  // A says that it is meant
+            const std::vector<PlayEntry> rows = play_entries(app, kTabGame);
+            open_menu(app, kTabGame, static_cast<int>(rows.size()) - 1);
+            break;
+        }
+    }
+}
+
+// `held`: what opens it is being pressed.
+void update_wheel(App& app, const PadView& pad, bool held) {
+    StreamMenu& menu = app.menu;
+    const Uint32 now = SDL_GetTicks();
+    if (held) {
+        if (!menu.wheel) {
+            menu.wheel = menu.changed = true;
+            menu.choice = -1;
+            menu.note_until = now;
+            lift_finger(app);
+            if (app.settings.tips) {
+                app.settings.tips = false;
+                save_settings(app.settings);
+            }
+        }
+        const int choice = wheel_choice(pad.axes[2], pad.axes[3], kShortcuts);
+        // The stick goes back on its own while the buttons are let go of.
+        if (choice >= 0) menu.choice_at = now;
+        if (choice >= 0 || now - menu.choice_at > 250) {
+            if (menu.choice != choice) menu.changed = true;
+            menu.choice = choice;
+        }
+        return;
+    }
+    if (!menu.wheel) return;
+    menu.wheel = false;
+    menu.swallow = menu.changed = true;
+    if (menu.choice >= 0) use_shortcut(app, static_cast<Shortcut>(menu.choice));
+}
+
+// ---- what is seen
+
+std::string session_text(std::int64_t seconds) {
+    const std::string text = played_text(seconds);
+    return text.empty() ? "0 min" : text;
+}
+
+PlayView play_view(App& app) {
+    using layer::Icon;
+    const StreamMenu& menu = app.menu;
+    const Settings& set = app.play_settings;
+    const Game& game = app.launch_game;
+    const bool is_game = !game.product_id.empty();
+    const Uint32 now = SDL_GetTicks();
+    PlayView view;
+    view.title = shown_name(game);
+    view.source = app.launching_home
+                      ? console_label(app)
+                      : std::string("xCloud  ·  ") +
+                            tr(kQualityLabels[set.quality]);
+    view.clock = clock_text();
+    const std::int64_t session = (SDL_GetTicks64() - menu.since) / 1000;
+    view.session = session_text(session);
+    if (is_game) view.total = session_text(menu.played_before + session);
+    view.battery = battery_percent();
+    view.charging = battery_charging();
+    view.link = app.engine->link_level();
+
+    view.show_clock = set.show_clock;
+    view.show_battery = set.show_battery;
+    view.show_time = set.show_time;
+    view.show_link = set.show_link;
+    view.show_pinned = set.show_pinned;
+    view.corner = set.widget_corner;
+    view.strength = set.widget_strength;
+    view.panel = menu.panel >= 1;
+
+    if (is_game && (menu.open || view.panel)) {
+        const std::string& url = game.box_art_url;
+        const size_t query = url.rfind("?h=300");
+        const std::string key = picture_key(app, game);
+        view.cover = query == std::string::npos
+                         ? app.companion->picture(key, url, 400)
+                         : app.companion->picture(key + ".big",
+                                                  url.substr(0, query) + "?h=720",
+                                                  400);
+        if (view.panel && !game.hero_url.empty())
+            view.backdrop = app.companion->picture(
+                key + ".hero", game.hero_url + "?w=1280", 480,
+                PlayCompanion::Kind::Blurred);
+    }
+    const auto list = app.companion->achievements();
+    if (list) {
+        const std::string pinned = pinned_id(app);
+        const bool pictures = view.panel || set.show_pinned;
+        for (const Achievement& one : list->all)
+            if (!pinned.empty() && one.id == pinned && !one.unlocked) {
+                view.pinned = achievement_view(app, one, pictures);
+                view.has_pinned = true;
+            }
+        if (view.panel) {
+            view.has_achievements = true;
+            view.unlocked = list->unlocked;
+            view.achievements = static_cast<int>(list->all.size());
+            view.score = list->score;
+            view.max_score = list->max_score;
+            for (const Achievement* one : left_to_get(*list))
+                if (view.next.size() < 5 &&
+                    (pinned.empty() || one->id != pinned))
+                    view.next.push_back(achievement_view(app, *one, true));
+        }
+    }
+    if (view.panel)
+        view.panel_hint = tr("Hold ZL + ZR + ▶ for the shortcuts, where the panel "
+                             "is taken away");
+
+    if (menu.open) {
+        view.menu = true;
+        view.tabs = {{Icon::Gamepad, tr("Game")},
+                     {Icon::Picture, tr("Picture and sound")},
+                     {Icon::Sliders, tr("Controls")},
+                     {Icon::Widgets, tr("Widgets")},
+                     {Icon::Trophy, tr("Achievements")}};
+        view.tab = menu.tab;
+        for (PlayEntry& entry : play_entries(app, menu.tab))
+            view.rows.push_back(std::move(entry.view));
+        const int count = static_cast<int>(view.rows.size());
+        view.row = std::clamp(menu.row, 0, std::max(0, count - 1));
+        if (menu.tab == kTabWon && list) {
+            // Their pictures, only of those on screen.
+            const auto left = left_to_get(*list);
+            const int first = first_menu_row(view.row, count);
+            const auto entries = play_entries(app, menu.tab);
+            for (int i = first; i < std::min(count, first + kMenuRowsShown); ++i) {
+                view.rows[i].help +=
+                    (view.rows[i].help.empty() ? "" : "  ·  ") +
+                    std::string(tr(view.rows[i].marked ? "A lets go of it"
+                                                       : "A pins it"));
+                for (const Achievement* one : left)
+                    if (one->id == entries[i].achievement)
+                        view.rows[i].picture =
+                            achievement_view(app, *one, true).picture;
+            }
+        }
+        if (menu.tab == kTabWon)
+            view.empty = !list ? tr("Xbox has not told the achievements of this "
+                                    "game")
+                               : tr("You have them all");
+    }
+    if (menu.wheel) {
+        view.wheel = true;
+        view.choice = menu.choice;
+        view.choices = {
+            {Icon::Panel, set.panel ? tr("Whole screen") : tr("Panel")},
+            {Icon::Camera, tr("Take a screenshot")},
+            {Icon::Film, tr("Save the last 30 seconds")},
+            {Icon::Louder, tr("Louder")},
+            {Icon::Menu, tr("Menu")},
+            {Icon::Quieter, tr("Quieter")},
+            {Icon::Guide, tr("Press the Xbox button")},
+            {Icon::Exit, tr("Leave the game")}};
+    }
+
+    const std::string back = app.engine->recovering();
+    view.notice = !back.empty() ? stream_status(back)
+                  : app.settings.link_notice && app.engine->weak_link()
+                      ? std::string(tr("Weak connection"))
+                      : std::string();
+    if (static_cast<Sint32>(menu.note_until - now) > 0 && !menu.note.empty()) {
+        view.note = menu.note;
+        view.note_icon = menu.note_icon;
+    }
+    if (menu.toast) {
+        view.toast = true;
+        view.won = achievement_view(app, menu.won, true);
+    }
+    if (app.settings.debug_hud) view.stats = app.engine->stats_text();
+    return view;
+}
+
+// The video from the whole screen to the panel's place, or back.
+void move_panel(App& app) {
+    StreamMenu& menu = app.menu;
+    const Uint32 now = SDL_GetTicks();
+    const float to = app.play_settings.panel ? 1 : 0;
+    const float passed = std::min<Uint32>(now - menu.panel_at, 50) / 200.0f;
+    menu.panel_at = now;
+    if (menu.panel == to) return;
+    menu.panel = to > menu.panel ? std::min(to, menu.panel + passed)
+                                 : std::max(to, menu.panel - passed);
+    const float t = menu.panel * menu.panel * (3 - 2 * menu.panel);
+    auto between = [t](float a, float b) { return a + (b - a) * t; };
+    app.engine->set_place({between(0, kPanelVideo.x), between(0, kPanelVideo.y),
+                           between(1920, kPanelVideo.w),
+                           between(1080, kPanelVideo.h)});
+    menu.changed = true;
+}
+
+// Everything there is over a game and around it, once a frame.
+void update_play(App& app) {
+    StreamMenu& menu = app.menu;
+    const Uint32 now = SDL_GetTicks();
+    if (!menu.since) {  // its picture has just arrived
+        menu.since = SDL_GetTicks64();
+        menu.played_before = app.play_log.of(app.launch_game.title_id).seconds;
+        menu.panel_at = now;
+        if (app.play_settings.clips) app.engine->keep_clips(30, clip_room());
+        if (app.settings.tips)
+            tell(app, tr("Hold ZL + ZR + ▶ for the shortcuts, or ▼ for the menu"),
+                 layer::Icon::Wheel, 8000);
+    }
+    move_panel(app);
+
+    Capturer::Done done;
+    while (app.capturer->take_done(done)) {
+        const layer::Icon icon =
+            done.clip ? layer::Icon::Film : layer::Icon::Camera;
+        if (!done.ok)
+            tell(app, tr("It could not be saved: is the card full?"), icon, 5000);
+        else if (done.clip)
+            tell(app, trf("{} seconds saved",
+                          std::to_string(static_cast<int>(done.seconds + 0.5))),
+                 icon);
+        else
+            tell(app, tr("Screenshot saved"), icon);
+        if (!done.error.empty()) app.engine->log_note("capture| " + done.error);
+    }
+    if (menu.toast && static_cast<Sint32>(now - menu.toast_until) >= 0) {
+        menu.toast = false;
+        menu.changed = true;
+    }
+    // Without a change it is looked at from time to time: the clock goes on.
+    const Uint32 wait = menu.open || menu.wheel || menu.toast ? 100 : 250;
+    if (now - menu.laid_at < (menu.changed ? 16 : wait)) return;
+    menu.laid_at = now;
+    menu.changed = false;
+
+    const Game& game = app.launch_game;
+    if (!menu.following && !app.launching_home && !game.product_id.empty()) {
+        const char* locale = kUiLanguageLocales[ui_language()];
+        const StorePage* page = nullptr;
+        app.store_pages->state(game.product_id, locale, &page);
+        if (page) {
+            menu.following = true;
+            app.companion->follow(
+                page->xbox_title_id, locale, app.auth->xbox_live_token(),
+                app.store_pages->achievements(game.product_id, locale));
+        }
+    }
+    if (Achievement won; !menu.toast && app.companion->take_won(won)) {
+        if (won.id == pinned_id(app)) pin_achievement(app, "");
+        if (app.play_settings.won_notice) {
+            menu.toast = true;
+            menu.toast_until = now + 7000;
+            menu.won = std::move(won);
+        }
+    }
+    const PlayView view = play_view(app);
+    app.layer->show(play_scene(view, menu.style, &menu.hits));
+}
+
+// The game is over, or the screen is SDL's again.
+void end_play(App& app) {
+    app.layer->show({});
+    app.companion->stop();
+    app.engine->drop_clips();
+}
+#endif
 
 #ifdef GNX_NATIVE_STREAM
 // The controllers of players 2 to 4, asked of the console itself: SDL's port
@@ -5049,7 +6152,7 @@ void send_input(App& app, SDL_Joystick* joystick) {
     if (!view.buttons) app.menu.swallow = false;
     xcloud::GamepadFrame frame;  // nothing pressed
     const Settings& set = app.play_settings;
-    if (!app.menu.open && !app.menu.swallow) {
+    if (!app.menu.open && !app.menu.wheel && !app.menu.swallow) {
         frame = read_gamepad(view, 0, pad_shape(set), SDL_GetTicks());
         static GyroAim gyro;
         Motion motion;
@@ -5078,9 +6181,19 @@ void send_input(App& app, SDL_Joystick* joystick) {
 // not matter: only the last move waits. A finger that came down out of the
 // game, as when the menu was open, is not the game's until it does again.
 void queue_touches(App& app, const Input& input) {
-    for (const xcloud::TouchEvent& touch : input.fingers) {
+    for (xcloud::TouchEvent touch : input.fingers) {
         if (touch.type != xcloud::TouchEvent::Down && !app.finger_in_game)
             continue;
+        if (app.menu.panel > 0.5f) {  // the game is only a part of the screen
+            const VideoPlace& at = kPanelVideo;
+            touch.x = (touch.x * 1920 - at.x) / at.w;
+            touch.y = (touch.y * 1080 - at.y) / at.h;
+            if (touch.type == xcloud::TouchEvent::Down &&
+                (touch.x < 0 || touch.x > 1 || touch.y < 0 || touch.y > 1))
+                continue;
+            touch.x = std::clamp(touch.x, 0.0f, 1.0f);
+            touch.y = std::clamp(touch.y, 0.0f, 1.0f);
+        }
         app.finger_in_game = touch.type != xcloud::TouchEvent::Up;
         if (touch.type == xcloud::TouchEvent::Move && !app.touches.empty() &&
             app.touches.back().type == xcloud::TouchEvent::Move)
@@ -5312,7 +6425,9 @@ int main(int argc, char** argv) {
     app.play_log.load(user_path("playtime.json"));
     app.saved_filters = load_saved_filters();
     app.game_settings = load_game_settings();
+    app.own_profiles = load_own_profiles();
     app.news = load_news();
+    app.pinned = load_pinned();
     app.browse = load_browse_state();
     {
         // Surface the previous run's last exit breadcrumb in Settings, so the
@@ -5329,6 +6444,8 @@ int main(int argc, char** argv) {
 #endif
     app.scene_started = SDL_GetTicks();
 #ifdef GNX_NATIVE_STREAM
+    app.companion = std::make_unique<PlayCompanion>(data_path("covers"));
+    app.capturer = std::make_unique<Capturer>();
     app.engine = std::make_unique<stream::Engine>(
         *app.auth, app.gfx.renderer(), app.gfx.window());
 #endif
@@ -5450,6 +6567,14 @@ int main(int argc, char** argv) {
                         app.tab = LibraryTab::Consoles;
                     apply_filter(app);
                     app.scene = Scene::Library;
+                    static bool offered = false;  // only when the app opens
+                    if (!offered && app.settings.quick_start &&
+                        !app.history.empty()) {
+                        const int last = find_game(app, app.history.front());
+                        if (last >= 0 && app.games[last].playable())
+                            app.resume_id = app.history.front();
+                    }
+                    offered = true;
                     try {
                         app.gamertag = app.auth->fetch_profile().gamertag;
                         remember_gamertag(app.gamertag);
@@ -5464,6 +6589,30 @@ int main(int argc, char** argv) {
 
             case Scene::Library: {
                 update_library_news(app);
+                if (!app.resume_id.empty()) {
+                    const SDL_Point at = {input.touch_x, input.touch_y};
+                    const bool on_it =
+                        input.touch && SDL_PointInRect(&at, &app.resume_box);
+                    const int last = find_game(app, app.resume_id);
+                    if (last >= 0 && (input.a || on_it)) {
+                        app.resume_id.clear();
+                        open_page(app, last, false);
+                        press_page_button(app, app.games[last]);
+                        break;
+                    }
+                    const bool moved =
+                        input.x || input.y || input.up || input.down ||
+                        input.left || input.right || input.plus || input.minus ||
+                        input.zl || input.zr || input.l || input.r ||
+                        input.stick || input.lstick || input.swipe_rows ||
+                        input.swipe_cols;
+                    if (last < 0 || moved) app.resume_id.clear();
+                    if (input.b || input.touch) {  // only to take it away
+                        app.resume_id.clear();
+                        break;
+                    }
+                    if (input.plus) break;  // not out of the app yet
+                }
                 int tabs = app.consoles.empty() ? kTabCount - 1 : kTabCount;
                 bool console_tab = app.tab == LibraryTab::Consoles;
                 const bool classic = app.skin.classic();
@@ -5676,13 +6825,15 @@ int main(int argc, char** argv) {
                     app.settings_cursor =
                         std::min(last, app.settings_cursor + 1);
                 // Leaving the row (or the screen, below) always disarms.
-                if (input.up || input.down) app.signout_armed = false;
+                if (input.up || input.down || input.left || input.right ||
+                    input.b)
+                    app.signout_armed = app.profile_armed = false;
                 int step;
                 const int cursor_was = app.settings_cursor;
                 const bool tapped =
                     tap_row(app, input, app.settings_cursor, step);
                 if (app.settings_cursor != cursor_was)
-                    app.signout_armed = false;
+                    app.signout_armed = app.profile_armed = false;
                 const SettingRow& chosen =
                     rows[std::clamp(app.settings_cursor, 0, last)];
                 const SettingId row = chosen.id;
@@ -5695,6 +6846,10 @@ int main(int argc, char** argv) {
                 if (input.a && row == SettingId::Buttons) {
                     app.buttons_cursor = 0;
                     app.scene = Scene::Buttons;
+                    break;
+                }
+                if (input.a && row == SettingId::Profile) {
+                    keep_profile(app);
                     break;
                 }
                 if (input.a && row == SettingId::Style) {
@@ -5744,6 +6899,9 @@ int main(int argc, char** argv) {
                     auto turn = [direction](int& value, int count) {
                         value = (value + direction + count) % count;
                     };
+                    auto shade = [direction](int& value) {
+                        value = std::clamp(value + direction, -2, 2);
+                    };
                     switch (row) {
                         case SettingId::Style:
                             app.skin.step(direction);
@@ -5760,6 +6918,29 @@ int main(int argc, char** argv) {
                             turn(set.quality, kQualityLevels);
                             break;
                         case SettingId::Pointer: set.pointer = !set.pointer; break;
+                        case SettingId::QuickStart:
+                            set.quick_start = !set.quick_start;
+                            break;
+                        case SettingId::Profile:
+                            change_settings(
+                                app, app.settings_game,
+                                next_profile(control_profiles(app), set,
+                                             direction).set,
+                                app.settings_handheld);
+                            break;
+                        case SettingId::SwapSticks:
+                            set.swap_sticks = !set.swap_sticks;
+                            break;
+                        case SettingId::Brightness:
+                            shade(set.look.brightness);
+                            break;
+                        case SettingId::Contrast: shade(set.look.contrast); break;
+                        case SettingId::Saturation:
+                            shade(set.look.saturation);
+                            break;
+                        case SettingId::Vision:
+                            turn(set.look.vision, kVisions);
+                            break;
                         case SettingId::Split: set.split = !set.split; break;
                         case SettingId::InvertLeft:
                             turn(set.invert_left, kInvertModes);
@@ -5821,9 +7002,15 @@ int main(int argc, char** argv) {
                         app.settings_handheld =
                             app.settings.split && is_handheld();
                 }
-                if (input.x && has_own_setting(app, row))
-                    change_game_setting(app, app.settings_game,
-                                        game_setting_key(row), nullptr);
+                if (input.x && has_own_setting(app, row)) {
+                    if (row == SettingId::Profile)
+                        for (const char* key : kProfileKeys)
+                            change_game_setting(app, app.settings_game, key,
+                                                nullptr);
+                    else
+                        change_game_setting(app, app.settings_game,
+                                            game_setting_key(row), nullptr);
+                }
                 if (input.b || input.zl) {
                     app.signout_armed = false;
                     if (!app.settings_game.empty()) app.settings_cursor = 0;
@@ -5841,22 +7028,38 @@ int main(int argc, char** argv) {
                 if (input.l || input.r) at = (at + kHalf) % kPadButtons;
                 int step = 1;
                 const bool tapped = tap_row(app, input, at, step);
-                const int by = tapped ? step
-                                      : input.right + input.a - input.left;
+                const int by = tapped ? step : input.right - input.left;
                 Settings set = shown_settings(app);
                 ButtonMap map = button_map_from(set.buttons);
                 const ButtonMap before = map;
+                ButtonUse& use = map[at];
+                const PadShape shape = pad_shape(set);
+                int now = static_cast<int>(xbox_button(shape, at));
                 if (by != 0) {
-                    const PadShape shape = pad_shape(set);
-                    map[at] = (static_cast<int>(xbox_button(shape, at)) + by +
-                               kXboxButtons) % kXboxButtons;
+                    now = use.to = (now + by + kXboxButtons) % kXboxButtons;
                     // Round to what it was: not a change any more.
                     PadShape plain = shape;
-                    plain.buttons[at] = -1;
-                    if (map[at] == static_cast<int>(xbox_button(plain, at)))
-                        map[at] = -1;
+                    plain.buttons[at] = {};
+                    if (now == static_cast<int>(xbox_button(plain, at)))
+                        use.to = -1;
                 }
-                if (input.x) map[at] = -1;
+                // Those that are no button of the game have no turbo, nor
+                // anything to go down with.
+                constexpr int kReal = static_cast<int>(XboxButton::Nothing);
+                if (now >= kReal) {
+                    use.also = -1;
+                    use.turbo = false;
+                } else {
+                    if (input.a && !tapped) use.turbo = !use.turbo;
+                    if (const int also = input.zr - input.zl) {
+                        // -1, none, is one more of them.
+                        do use.also = (use.also + 1 + also + kReal + 1) %
+                                          (kReal + 1) - 1;
+                        while (use.also == now);
+                    }
+                    if (use.also == now) use.also = -1;
+                }
+                if (input.x) use = {};
                 if (input.y) map = no_button_changes();
                 if (map != before) {
                     set.buttons = button_map_text(map);
@@ -5943,35 +7146,42 @@ int main(int argc, char** argv) {
                         SDL_JoystickGetButton(joystick, kBtnZL) &&
                         SDL_JoystickGetButton(joystick, kBtnZR) &&
                         SDL_JoystickGetButton(joystick, kBtnDown);
+                    // The wheel of shortcuts: ZL + ZR + d-pad right, or a
+                    // button the player gave it, for as long as it is held.
+                    const PadView pad = pad_view(joystick);
+                    const bool wheel =
+                        !app.menu.open && !menu_combo &&
+                        (wheel_held(pad, pad_shape(app.play_settings)) ||
+                         (joystick && !minus_held && !plus_held &&
+                          SDL_JoystickGetButton(joystick, kBtnZL) &&
+                          SDL_JoystickGetButton(joystick, kBtnZR) &&
+                          SDL_JoystickGetButton(joystick, kBtnRight)));
                     if (menu_combo && !app.menu.latch) {
-                        app.menu.open = !app.menu.open;
-                        app.menu.swallow = true;
-                        app.menu.pointed = -1;
                         app.menu.latch = true;
-                        if (app.menu.open && app.finger_in_game) {
-                            app.touches.push_back(
-                                {xcloud::TouchEvent::Up, 0, 0});
-                            app.finger_in_game = false;
+                        app.menu.wheel = false;
+                        if (app.menu.open) {
+                            app.menu.open = false;
+                            app.menu.swallow = app.menu.changed = true;
+                        } else {
+                            open_menu(app, app.menu.tab, 0);
+                            lift_finger(app);
                         }
                     } else if (app.menu.open) {
                         app.menu.latch = menu_combo;
                         // Not with the combo still held: its d-pad down would
                         // move along the rows.
+                        if (!menu_combo) repeat_held(app, joystick, input);
                         if (!menu_combo && update_menu(app, input)) {
                             app.engine->stop();
                             app.scene = Scene::Library;
                             break;
                         }
-                        app.engine->change_audio_gain(app.play_settings.volume);
-                        app.engine->change_sharpness(
-                            app.play_settings.sharpness);
-                        app.engine->set_upscale(
-                            kUpscaleLines[app.play_settings.upscale],
-                            app.play_settings.upscale_style == 1);
-                        app.engine->set_debug_hud(app.settings.debug_hud != 0);
                     } else {
                         app.menu.latch = menu_combo;
-                        if (app.play_settings.touch) queue_touches(app, input);
+                        update_wheel(app, pad, wheel);
+                        if (app.play_settings.touch && !app.menu.wheel &&
+                            !app.menu.open)
+                            queue_touches(app, input);
                     }
                     // Onto the TV or off it: the settings for the other one,
                     // but for those the game was started with.
@@ -5984,23 +7194,14 @@ int main(int argc, char** argv) {
                         app.play_settings.quality = old.quality;
                         app.play_settings.smooth = old.smooth;
                         app.play_settings.touch = old.touch;
-                        app.engine->change_audio_gain(app.play_settings.volume);
-                        app.engine->change_sharpness(
-                            app.play_settings.sharpness);
-                        app.engine->set_upscale(
-                            kUpscaleLines[app.play_settings.upscale],
-                            app.play_settings.upscale_style == 1);
+                        apply_play_settings(app);
                     }
                     const bool pointing =
                         app.menu.open && app.pointer.shown();
                     app.engine->set_pointer(
                         pointing ? app.pointer.x() / 1920.0f : -1,
                         pointing ? app.pointer.y() / 1080.0f : -1);
-                    app.engine->set_overlay(
-                        app.menu.open ? menu_text(app)
-                        : app.settings.link_notice && app.engine->weak_link()
-                            ? std::string(tr("Weak connection"))
-                            : std::string());
+                    update_play(app);
                     // Debug HUD combo (#42): ZL + ZR + - toggles the overlay
                     // without leaving the stream. Latched so one hold flips
                     // it once; the setting persists like the Settings row.
@@ -6011,7 +7212,7 @@ int main(int argc, char** argv) {
                     if (hud_combo && !app.hud_combo_latch) {
                         app.settings.debug_hud = app.settings.debug_hud ? 0 : 1;
                         save_settings(app.settings);
-                        app.engine->set_debug_hud(app.settings.debug_hud != 0);
+                        app.menu.changed = true;
                     }
                     app.hud_combo_latch = hud_combo;
                     // Controller recovery combo (#61): ZL + ZR + d-pad up.
@@ -6101,6 +7302,10 @@ int main(int argc, char** argv) {
         bool want_deko =
             app.scene == Scene::Stream &&
             app.engine->state() == stream::EngineState::Streaming;
+        if (!want_deko && app.menu.since) {
+            end_play(app);
+            app.menu.since = 0;
+        }
         // A game that is not connecting has the app's own colours: a light
         // style's dark text could not be read over the video.
         static bool plain = false;
@@ -6127,7 +7332,12 @@ int main(int argc, char** argv) {
             }
             if (plain != over_video) {
                 plain = over_video;
-                if (plain) Skin::plain_palette();
+                if (plain) {
+                    // What goes around the game has the style's colours.
+                    app.menu.style = gfx::palette;
+                    app.menu.changed = true;
+                    Skin::plain_palette();
+                }
                 else app.skin.refresh_palette();
             }
         }
@@ -6205,7 +7415,10 @@ int main(int argc, char** argv) {
             case Scene::Splash: draw_splash(app); break;
             case Scene::SignIn: draw_signin(app); break;
             case Scene::LoadingLibrary: draw_loading(app); break;
-            case Scene::Library: draw_library(app, dt); break;
+            case Scene::Library:
+                draw_library(app, dt);
+                if (!app.resume_id.empty()) draw_resume(app);
+                break;
             case Scene::Styles:
                 draw_library(app, dt);
                 app.hint_hits.clear();
@@ -6230,8 +7443,8 @@ int main(int argc, char** argv) {
             case Scene::Fatal: draw_fatal(app); break;
         }
         // Only over the library: elsewhere it would cover what it says.
-        if (app.scene == Scene::Library || app.scene == Scene::Styles ||
-            app.scene == Scene::Look)
+        if ((app.scene == Scene::Library && app.resume_id.empty()) ||
+            app.scene == Scene::Styles || app.scene == Scene::Look)
             app.skin.draw_notice(app.gfx, dt);
         draw_pointer(app);
         app.gfx.end_frame();
@@ -6258,7 +7471,11 @@ int main(int argc, char** argv) {
     breadcrumb("workers joined");
 
 #ifdef GNX_NATIVE_STREAM
+    app.capturer.reset();  // what it was saving is finished first
+    app.companion.reset();
+    breadcrumb("companions stopped");
     app.engine.reset();
+    app.layer.reset();  // its fonts are the console's: before plExit()
     breadcrumb("engine stopped");
     // Stops usrsctp's service threads. They are not ours to join, and if they
     // are still alive when hbloader unmaps the NRO the process crashes on the

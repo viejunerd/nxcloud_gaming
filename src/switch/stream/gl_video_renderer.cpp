@@ -6,9 +6,6 @@
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 
-#define SDL_MAIN_HANDLED
-#include <SDL2/SDL_ttf.h>
-
 #include <algorithm>
 #include <cstdarg>
 #include <cstddef>
@@ -31,13 +28,6 @@ constexpr Vertex kQuad[4] = {
     {-1.0f, -1.0f, 0.0f, 1.0f},
     {+1.0f, +1.0f, 1.0f, 0.0f},
     {+1.0f, -1.0f, 1.0f, 1.0f},
-};
-
-constexpr Vertex kHudQuad[4] = {
-    {-0.98f, +0.98f, 0.0f, 0.0f},
-    {-0.98f, +0.66f, 0.0f, 1.0f},
-    {-0.40f, +0.98f, 1.0f, 0.0f},
-    {-0.40f, +0.66f, 1.0f, 1.0f},
 };
 
 const char* kVertexShaderSrc = R"(#version 300 es
@@ -312,6 +302,8 @@ bool GlesVideoRenderer::init(SDL_Window* window) {
         glUseProgram(rcas_prog_);
         glUniform1i(glGetUniformLocation(rcas_prog_, "image"), 0);
         loc_rcas_sharp_ = glGetUniformLocation(rcas_prog_, "uSharp");
+        loc_rcas_origin_ = glGetUniformLocation(rcas_prog_, "uOrigin");
+        loc_rcas_size_ = glGetUniformLocation(rcas_prog_, "uSize");
     } else {
         logf("gles: upscaling shaders failed");
         if (easu_prog_) glDeleteProgram(easu_prog_), easu_prog_ = 0;
@@ -324,10 +316,6 @@ bool GlesVideoRenderer::init(SDL_Window* window) {
     glGenBuffers(1, &vbo_);
     glBindBuffer(GL_ARRAY_BUFFER, vbo_);
     glBufferData(GL_ARRAY_BUFFER, sizeof(kQuad), kQuad, GL_STATIC_DRAW);
-
-    glGenBuffers(1, &hud_vbo_);
-    glBindBuffer(GL_ARRAY_BUFFER, hud_vbo_);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(kHudQuad), kHudQuad, GL_STATIC_DRAW);
 
     glGenTextures(1, &y_tex_);
     glBindTexture(GL_TEXTURE_2D, y_tex_);
@@ -349,27 +337,16 @@ bool GlesVideoRenderer::init(SDL_Window* window) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    hud_pixels_.assign(kHudTexW * kHudTexH, 0);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kHudTexW, kHudTexH, 0, GL_RGBA,
-                 GL_UNSIGNED_BYTE, hud_pixels_.data());
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, layer::kWidth, layer::kHeight, 0,
+                 GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    if (layer_) layer_->forget();
 
-    hud_text_cache_.clear();
-    hud_dirty_ = false;
     fps_tick_ = 0;
     fps_frames_ = 0;
     fps_last_frame_ = nullptr;
     net_valid_ = false;
     logged_surface_ = false;
     tex_w_ = tex_h_ = 0;
-
-    if (!hud_font_) {
-        PlFontData fd;
-        if (R_SUCCEEDED(plGetSharedFontByType(&fd, PlSharedFontType_Standard))) {
-            SDL_RWops* rw = SDL_RWFromConstMem(fd.address, fd.size);
-            if (rw) hud_font_ = TTF_OpenFontRW(rw, 1, 28);
-        }
-        if (!hud_font_) logf("gles: HUD font unavailable (panel only)");
-    }
 
     initialized_ = true;
     logf("gles: initialized (%dx%d, screen %d lines, GL %s)", fb_width_,
@@ -379,10 +356,6 @@ bool GlesVideoRenderer::init(SDL_Window* window) {
 }
 
 void GlesVideoRenderer::shutdown() {
-    if (hud_font_) {
-        TTF_CloseFont(hud_font_);
-        hud_font_ = nullptr;
-    }
     if (gl_ctx_) {
         SDL_GL_MakeCurrent(window_, gl_ctx_);
         if (y_tex_) glDeleteTextures(1, &y_tex_), y_tex_ = 0;
@@ -390,7 +363,6 @@ void GlesVideoRenderer::shutdown() {
         if (hud_tex_) glDeleteTextures(1, &hud_tex_), hud_tex_ = 0;
         drop_target();
         if (vbo_) glDeleteBuffers(1, &vbo_), vbo_ = 0;
-        if (hud_vbo_) glDeleteBuffers(1, &hud_vbo_), hud_vbo_ = 0;
         if (vao_) glDeleteVertexArrays(1, &vao_), vao_ = 0;
         if (video_prog_) glDeleteProgram(video_prog_), video_prog_ = 0;
         if (hud_prog_) glDeleteProgram(hud_prog_), hud_prog_ = 0;
@@ -461,10 +433,13 @@ bool GlesVideoRenderer::ensure_target(int width, int height) {
 
 void GlesVideoRenderer::set_colors(const Switch2Frame* frame, int yuvmat,
                                    int offset) {
-    glUniformMatrix3fv(yuvmat, 1, GL_FALSE,
-                       color_matrix(frame->colorspace, frame->color_full));
-    glUniform3f(offset, frame->color_full ? 0.0f : (16.0f / 255.0f),
-                128.0f / 255.0f, 128.0f / 255.0f);
+    float matrix[9];
+    std::copy_n(color_matrix(frame->colorspace, frame->color_full), 9, matrix);
+    float from[3] = {frame->color_full ? 0.0f : 16.0f / 255.0f, 128.0f / 255.0f,
+                     128.0f / 255.0f};
+    apply_look(look_, matrix, from);
+    glUniformMatrix3fv(yuvmat, 1, GL_FALSE, matrix);
+    glUniform3fv(offset, 1, from);
 }
 
 void GlesVideoRenderer::draw_quad(uint32_t buffer) {
@@ -510,103 +485,61 @@ void GlesVideoRenderer::draw_pointer() {
     glDisable(GL_SCISSOR_TEST);
 }
 
-void GlesVideoRenderer::blit_text(const char* s, int x, int y) {
-    if (!hud_font_ || !s || !*s) return;
-    SDL_Color white{255, 255, 255, 255};
-    SDL_Surface* surf = TTF_RenderUTF8_Blended(hud_font_, s, white);
-    if (!surf) return;
-    SDL_LockSurface(surf);
-    int bpp = surf->format->BytesPerPixel;
-    for (int j = 0; j < surf->h; ++j) {
-        int ty = y + j;
-        if (ty < 0 || ty >= static_cast<int>(kHudTexH)) continue;
-        auto* rowp = static_cast<uint8_t*>(surf->pixels) + j * surf->pitch;
-        for (int i = 0; i < surf->w; ++i) {
-            int tx = x + i;
-            if (tx < 0 || tx >= static_cast<int>(kHudTexW)) continue;
-            uint32_t p = 0;
-            std::memcpy(&p, rowp + i * bpp, bpp < 4 ? bpp : 4);
-            uint8_t r, g, b, a;
-            SDL_GetRGBA(p, surf->format, &r, &g, &b, &a);
-            if (a == 0) continue;
-            uint32_t& dst = hud_pixels_[ty * kHudTexW + tx];
-            uint8_t dr = dst & 0xFF, dg = (dst >> 8) & 0xFF,
-                    db = (dst >> 16) & 0xFF, da = (dst >> 24) & 0xFF;
-            float af = a / 255.0f, ia = 1.0f - af;
-            uint8_t nr = static_cast<uint8_t>(r * af + dr * ia);
-            uint8_t ng = static_cast<uint8_t>(g * af + dg * ia);
-            uint8_t nb = static_cast<uint8_t>(b * af + db * ia);
-            uint8_t na = static_cast<uint8_t>(a + da * ia);
-            dst = nr | (ng << 8) | (nb << 16) | (static_cast<uint32_t>(na) << 24);
-        }
-    }
-    SDL_UnlockSurface(surf);
-    SDL_FreeSurface(surf);
-}
-
-void GlesVideoRenderer::rasterize_hud() {
-    const uint32_t bg = static_cast<uint32_t>(140) << 24;
-    std::fill(hud_pixels_.begin(), hud_pixels_.end(), bg);
-    if (hud_font_) {
-        int y = 8;
-        int skip = TTF_FontLineSkip(hud_font_);
-        size_t start = 0;
-        while (start <= hud_text_cache_.size()) {
-            size_t nl = hud_text_cache_.find('\n', start);
-            std::string line = hud_text_cache_.substr(
-                start, nl == std::string::npos ? std::string::npos : nl - start);
-            blit_text(line.c_str(), 12, y);
-            y += skip;
-            if (nl == std::string::npos) break;
-            start = nl + 1;
-        }
-    }
-    hud_dirty_ = true;
-}
-
-void GlesVideoRenderer::update_hud(const Switch2Frame* frame) {
-    uint64_t now = armGetSystemTick();
-    uint64_t freq = armGetSystemTickFreq();
+// Frames a second that are new, over half a second.
+void GlesVideoRenderer::count_frame(const Switch2Frame* frame) {
+    const uint64_t now = armGetSystemTick(), freq = armGetSystemTickFreq();
     if (fps_tick_ == 0) fps_tick_ = now;
     if (frame != fps_last_frame_) {
         ++fps_frames_;
         fps_last_frame_ = frame;
     }
-    uint64_t dt = now - fps_tick_;
-    if (dt >= freq / 2) {
-        fps_ = static_cast<float>(fps_frames_) * static_cast<float>(freq) /
-               static_cast<float>(dt);
-        fps_frames_ = 0;
-        fps_tick_ = now;
-    }
-    char size[48];
-    if (easu_prog_ && upscale_ > frame->height && fb_height_ > frame->height)
-        std::snprintf(size, sizeof(size), "%dx%d > %dx%d", frame->width,
-                      frame->height, fb_width_, fb_height_);
+    const uint64_t dt = now - fps_tick_;
+    if (dt < freq / 2) return;
+    fps_ = static_cast<float>(fps_frames_) * static_cast<float>(freq) /
+           static_cast<float>(dt);
+    fps_frames_ = 0;
+    fps_tick_ = now;
+}
+
+std::string GlesVideoRenderer::stats_text() const {
+    char size[48], text[160];
+    if (shown_h_ > 0)
+        std::snprintf(size, sizeof(size), "%dx%d > %dx%d", video_w_, video_h_,
+                      shown_w_, shown_h_);
     else
-        std::snprintf(size, sizeof(size), "%dx%d", frame->width, frame->height);
-    char buf[160];
-    if (net_valid_.load(std::memory_order_relaxed)) {
-        std::snprintf(buf, sizeof(buf),
-                      "%s\n%.0f fps  %.1f Mbps\nloss %.1f%%  buf %dms",
-                      size, fps_,
+        std::snprintf(size, sizeof(size), "%dx%d", video_w_, video_h_);
+    if (net_valid_.load(std::memory_order_relaxed))
+        std::snprintf(text, sizeof(text),
+                      "%s\n%.0f fps  %.1f Mbps\nloss %.1f%%  buf %dms", size, fps_,
                       net_mbps_.load(std::memory_order_relaxed),
                       net_loss_.load(std::memory_order_relaxed),
                       net_buffer_ms_.load(std::memory_order_relaxed));
-    } else {
-        std::snprintf(buf, sizeof(buf), "%s\n%.0f fps", size, fps_);
-    }
-    std::string text;
-    if (notice_on_.load(std::memory_order_relaxed)) {
-        std::lock_guard<std::mutex> lock(notice_mutex_);
-        text = notice_;
-        if (hud_enabled_) text += std::string("\n") + buf;
-    } else {
-        text = buf;
-    }
-    if (hud_text_cache_ == text) return;
-    hud_text_cache_ = text;
-    rasterize_hud();
+    else
+        std::snprintf(text, sizeof(text), "%s\n%.0f fps", size, fps_);
+    return text;
+}
+
+// The app's own, over all of the screen. Its colours come multiplied by their
+// alpha.
+void GlesVideoRenderer::draw_layer() {
+    if (!layer_) return;
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, hud_tex_);
+    layer_->fetch([](const std::uint32_t* pixels, const SDL_Rect& changed) {
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, layer::kWidth);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, changed.x, changed.y, changed.w,
+                        changed.h, GL_RGBA, GL_UNSIGNED_BYTE,
+                        pixels + static_cast<size_t>(changed.y) * layer::kWidth +
+                            changed.x);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    });
+    if (!layer_->visible()) return;
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glUseProgram(hud_prog_);
+    draw_quad(vbo_);
+    glDisable(GL_BLEND);
 }
 
 bool GlesVideoRenderer::render(const Switch2Frame* frame) {
@@ -652,15 +585,30 @@ bool GlesVideoRenderer::render(const Switch2Frame* frame) {
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
+    // The place of the video in this surface; GL counts lines from below.
+    const float scale = static_cast<float>(fb_height_) / layer::kHeight;
+    const int at_x = static_cast<int>(place_.x * scale + 0.5f);
+    const int wide = static_cast<int>(place_.w * scale + 0.5f);
+    const int high = static_cast<int>(place_.h * scale + 0.5f);
+    const int at_y = fb_height_ - static_cast<int>(place_.y * scale + 0.5f) - high;
+
     const float y_px = 1.0f / static_cast<float>(frame->height);
     const float x_px = 1.0f / static_cast<float>(frame->width);
-    if (easu_prog_ && upscale_ > frame->height && fb_height_ > frame->height) {
+    const bool upscales =
+        easu_prog_ && upscale_ > frame->height && high > frame->height;
+    video_w_ = frame->width;
+    video_h_ = frame->height;
+    shown_w_ = upscales ? wide : 0;
+    shown_h_ = upscales ? high : 0;
+    count_frame(frame);
+    if (upscales) {
         // Upscaled, and sharpened after it by RCAS: each step down from High
         // halves it.
         static constexpr float kRcasSharp[4] = {0.0f, 0.25f, 0.5f, 1.0f};
         const bool sharpen =
             sharpness_ > 0 && ensure_target(fb_width_, fb_height_);
         if (sharpen) glBindFramebuffer(GL_FRAMEBUFFER, target_fbo_);
+        glViewport(sharpen ? 0 : at_x, sharpen ? 0 : at_y, wide, high);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, y_tex_);
         glUseProgram(easu_prog_);
@@ -672,9 +620,13 @@ bool GlesVideoRenderer::render(const Switch2Frame* frame) {
             glBindTexture(GL_TEXTURE_2D, target_tex_);
             glUseProgram(rcas_prog_);
             glUniform1f(loc_rcas_sharp_, kRcasSharp[sharpness_]);
+            glUniform2i(loc_rcas_origin_, at_x, at_y);
+            glUniform2i(loc_rcas_size_, wide, high);
+            glViewport(at_x, at_y, wide, high);
             draw_quad(vbo_);
         }
     } else {
+        glViewport(at_x, at_y, wide, high);
         glUseProgram(video_prog_);
         set_colors(frame, loc_yuvmat_, loc_offset_);
         static constexpr float kSharpStrength[4] = {0.0f, 0.60f, 1.20f, 2.0f};
@@ -684,22 +636,8 @@ bool GlesVideoRenderer::render(const Switch2Frame* frame) {
         draw_quad(vbo_);
     }
 
-    if (hud_enabled_ || notice_on_.load(std::memory_order_relaxed)) {
-        update_hud(frame);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, hud_tex_);
-        if (hud_dirty_) {
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kHudTexW, kHudTexH, GL_RGBA,
-                            GL_UNSIGNED_BYTE, hud_pixels_.data());
-            hud_dirty_ = false;
-        }
-        glEnable(GL_BLEND);
-        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE,
-                            GL_ONE_MINUS_SRC_ALPHA);
-        glUseProgram(hud_prog_);
-        draw_quad(hud_vbo_);
-        glDisable(GL_BLEND);
-    }
+    glViewport(0, 0, fb_width_, fb_height_);
+    draw_layer();
     draw_pointer();
 
     present();

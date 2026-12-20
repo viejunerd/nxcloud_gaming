@@ -38,12 +38,12 @@ def between(source, start, end):
 
 
 def used():
-    main, skin, browse, log, engine, loading = (read(p) for p in (
+    main, skin, browse, log, engine, loading, overlay = (read(p) for p in (
         "src/switch/main.cpp", "src/switch/skin.cpp", "src/core/browse.cpp",
         "src/core/play_log.cpp", "src/switch/stream/engine.cpp",
-        "src/switch/loading.cpp"))
+        "src/switch/loading.cpp", "src/switch/play_overlay.cpp"))
     texts = set()
-    for source in (main, skin, browse, log, loading):
+    for source in (main, skin, browse, log, loading, overlay):
         for call in re.findall(r"\btrf?\(\s*" + LITERALS + "[,)]", source):
             texts.add(join(call))
         for one, many in re.findall(
@@ -57,9 +57,14 @@ def used():
                  "kSharpnessLabels", "kUpscaleLabels", "kDeadzoneLabels", "kNexusLabels",
                  "kVibrationLabels", "kRegionLabels", "kUpscaleStyleLabels",
                  "kInvertLabels", "kCurveLabels", "kGyroLabels",
-                 "kGyroSpeedLabels", "kPadLabels", "kXboxLabels"):
+                 "kGyroSpeedLabels", "kPadLabels", "kXboxLabels", "kVisionLabels",
+                 "kCornerLabels", "kStrengthLabels"):
         block = between(main, f"const char* {name}[", "};")
         texts |= {join('"%s"' % t) for t in re.findall(r'"([^"]*)"', block)}
+    # Over a game: how good the connection is, and the panel's figures
+    texts |= set(re.findall(r'"([^"]*)"',
+                            between(overlay, "kWords[4] = {", "};")))
+    texts |= set(re.findall(r'(?:Icon::\w+|Battery),\s*"([^"]+)"', overlay))
     # The keys of the game, on the loading screen
     texts |= set(re.findall(r'\{\{"[^}]*\}, "([^"]+)"\}',
                             between(loading, "kCombos[] = {", "};")))

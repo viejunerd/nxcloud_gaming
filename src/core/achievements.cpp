@@ -54,6 +54,7 @@ bool parse_achievements(const std::string& body, AchievementList& list) {
     for (const json& entry : entries) {
         if (!entry.is_object()) continue;
         Achievement one;
+        one.id = text_at(entry, "id");
         one.unlocked = text_at(entry, "progressState") == "Achieved";
         one.secret = child(entry, "isSecret") == true;
         if (one.unlocked || !one.secret) {
@@ -106,6 +107,17 @@ bool parse_achievements(const std::string& body, AchievementList& list) {
                                                          : a.date > b.date;
                      });
     return true;
+}
+
+std::vector<Achievement> newly_unlocked(const AchievementList& before,
+                                        const AchievementList& now) {
+    std::vector<Achievement> won;
+    for (const Achievement& one : now.all) {
+        if (!one.unlocked || one.id.empty()) continue;
+        for (const Achievement& old : before.all)
+            if (old.id == one.id && !old.unlocked) won.push_back(one);
+    }
+    return won;
 }
 
 bool fetch_achievements(Http& http, const XboxLiveToken& token,

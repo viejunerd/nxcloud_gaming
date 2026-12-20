@@ -54,6 +54,24 @@ int main() {
     CHECK(parse_achievements(
         R"({"achievements":[{"name":3,"rewards":[1],"progression":[],"isSecret":"x"}]})",
         list));
+    {   // The new ones: there before and locked, unlocked now.
+        auto one = [](const char* id, bool unlocked) {
+            Achievement a;
+            a.id = id;
+            a.name = id;
+            a.unlocked = unlocked;
+            return a;
+        };
+        AchievementList before, now;
+        before.all = {one("1", true), one("2", false), one("3", false),
+                      one("", false)};
+        now.all = {one("2", true), one("1", true), one("3", false),
+                   one("4", true), one("", true)};
+        const auto won = newly_unlocked(before, now);
+        CHECK(won.size() == 1 && won[0].id == "2");
+        CHECK(newly_unlocked(now, now).empty());
+        CHECK(newly_unlocked({}, now).empty());
+    }
     std::printf(failures ? "%d failed\n" : "achievements OK\n", failures);
     return failures != 0;
 }

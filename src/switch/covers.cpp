@@ -155,6 +155,11 @@ void Covers::drop_textures() {
 std::vector<char> Covers::bytes_of(Http& http, const Job& job) {
     const std::string path = cache_dir_ + "/" + job.key + ".img";
     std::vector<char> bytes;
+    if (job.url.compare(0, 7, "file://") == 0) {  // one of the card's own
+        std::ifstream own(job.url.substr(7), std::ios::binary);
+        if (own) bytes.assign(std::istreambuf_iterator<char>(own), {});
+        return bytes;
+    }
     std::ifstream cached;
     if (job.keep) cached.open(path, std::ios::binary);
     if (cached.is_open()) {

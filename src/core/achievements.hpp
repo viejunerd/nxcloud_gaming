@@ -10,6 +10,7 @@
 namespace gnx {
 
 struct Achievement {
+    std::string id;  // among those of its game
     std::string name, description;  // empty in one that is secret still
     std::string date;               // unlocked on, "YYYY-MM-DD"; may be empty
     int score = 0;
@@ -25,6 +26,10 @@ struct AchievementList {
     int unlocked = 0;
     int score = 0, max_score = 0;
 };
+
+// Those unlocked in `now` that were there and locked in `before`.
+std::vector<Achievement> newly_unlocked(const AchievementList& before,
+                                        const AchievementList& now);
 
 // What the service answered. False if it isn't that.
 bool parse_achievements(const std::string& body, AchievementList& list);

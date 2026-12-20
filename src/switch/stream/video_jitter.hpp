@@ -43,6 +43,8 @@ public:
         uint32_t last_frame_bytes = 0;
     };
     Stats stats() const { return stats_; }
+    // The stream's own time of the frame being emitted.
+    uint32_t timestamp() const { return last_ts_.value_or(0); }
     // True while dropping everything until a real IDR arrives.
     bool waiting_keyframe() const { return waiting_keyframe_; }
 

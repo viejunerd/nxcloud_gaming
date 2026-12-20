@@ -3,7 +3,7 @@
 // OpenGL ES 3.0 video renderer for Switch 2 (OunceVK via SDL2 GL context).
 // Uploads pitch-linear NV12 frames from libounce's hardware VideoDecoder into
 // R8/RG8 textures and performs YUV->RGB conversion + upscaling (FSR 1) or luma
-// unsharp-masking + HUD overlay on the GPU.
+// unsharp-masking on the GPU, with the app's own layer over it.
 
 #include <SDL2/SDL.h>
 
@@ -14,10 +14,10 @@
 #include <string>
 #include <vector>
 
+#include "../../core/picture_look.hpp"
+#include "../layer.hpp"
+#include "../play_overlay.hpp"
 #include "decoded_frame.hpp"
-
-struct _TTF_Font;
-typedef struct _TTF_Font TTF_Font;
 
 namespace gnx::stream {
 
@@ -48,14 +48,14 @@ public:
     // See Engine::set_pointer.
     void set_pointer(float x, float y) { pointer_x_ = x, pointer_y_ = y; }
 
-    void set_hud_enabled(bool e) { hud_enabled_ = e; }
+    // What goes over the video; null for nothing. It has to outlive this.
+    void set_layer(layer::Layer* layer) { layer_ = layer; }
+    // Where the video goes; black around it.
+    void set_place(const VideoPlace& place) { place_ = place; }
+    void set_look(const PictureLook& look) { look_ = look; }
 
-    void set_notice(const std::string& text) {
-        std::lock_guard<std::mutex> lock(notice_mutex_);
-        if (notice_ == text) return;
-        notice_ = text;
-        notice_on_.store(!text.empty(), std::memory_order_relaxed);
-    }
+    // The figures for the debug HUD, in a few lines. Render thread.
+    std::string stats_text() const;
 
     void set_net_stats(float mbps, float loss_pct, int buffer_ms) {
         net_mbps_.store(mbps, std::memory_order_relaxed);
@@ -81,9 +81,8 @@ private:
     void set_colors(const Switch2Frame* frame, int yuvmat, int offset);
     void draw_quad(uint32_t buffer);
     void draw_pointer();
-    void update_hud(const Switch2Frame* frame);
-    void rasterize_hud();
-    void blit_text(const char* s, int x, int y);
+    void count_frame(const Switch2Frame* frame);
+    void draw_layer();
 
     LogFn log_;
     bool initialized_ = false;
@@ -114,7 +113,6 @@ private:
     uint32_t rcas_prog_ = 0;
     uint32_t vao_ = 0;
     uint32_t vbo_ = 0;
-    uint32_t hud_vbo_ = 0;
     uint32_t y_tex_ = 0;
     uint32_t uv_tex_ = 0;
     uint32_t hud_tex_ = 0;
@@ -130,23 +128,19 @@ private:
     int loc_easu_offset_ = -1;
     int loc_easu_detail_ = -1;
     int loc_rcas_sharp_ = -1;
+    int loc_rcas_origin_ = -1;
+    int loc_rcas_size_ = -1;
 
     int tex_w_ = 0;
     int tex_h_ = 0;
     int sharpness_ = 0;
-    bool hud_enabled_ = false;
     bool logged_surface_ = false;
 
-    std::mutex notice_mutex_;
-    std::string notice_;
-    std::atomic<bool> notice_on_{false};
-
-    static constexpr uint32_t kHudTexW = 512;
-    static constexpr uint32_t kHudTexH = 160;
-    TTF_Font* hud_font_ = nullptr;
-    std::vector<uint32_t> hud_pixels_;
-    std::string hud_text_cache_;
-    bool hud_dirty_ = false;
+    layer::Layer* layer_ = nullptr;
+    VideoPlace place_;
+    PictureLook look_;
+    int video_w_ = 0, video_h_ = 0;  // as decoded, and as shown
+    int shown_w_ = 0, shown_h_ = 0;
 
     uint64_t fps_tick_ = 0;
     int fps_frames_ = 0;

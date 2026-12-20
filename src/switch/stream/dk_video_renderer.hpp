@@ -28,10 +28,9 @@ extern "C" {
 #include <libavutil/frame.h>
 }
 
-// Forward-declared to keep SDL_ttf out of this header (it's a plain pointer
-// member here; the full type comes from SDL_ttf.h in the .cpp).
-struct _TTF_Font;
-typedef struct _TTF_Font TTF_Font;
+#include "../../core/picture_look.hpp"
+#include "../layer.hpp"
+#include "../play_overlay.hpp"
 
 namespace gnx::stream {
 
@@ -48,24 +47,25 @@ public:
     void set_logger(LogFn fn) { log_ = std::move(fn); }
 
     // Luma sharpening level for the fragment shader: 0=Off, 1=Low, 2=Medium,
-    // 3=High. Set before init(); fixed for the stream's lifetime.
+    // 3=High.
     void set_sharpness(int level) {
-        sharpness_ = level < 0 ? 0 : (level > 3 ? 3 : level);
+        level = level < 0 ? 0 : (level > 3 ? 3 : level);
+        if (level != sharpness_) transform_dirty_ = true;
+        sharpness_ = level;
     }
 
-    // Enable/disable the debug HUD overlay pass (drawn on top of the video).
-    void set_hud_enabled(bool e) { hud_enabled_ = e; }
-
-    // Status line drawn over the video regardless of the HUD setting -- how a
-    // mid-stream reconnect tells the user the frozen frame is being worked
-    // on. Empty string turns it off. Safe from any thread; the render thread
-    // picks it up on the next present.
-    void set_notice(const std::string& text) {
-        std::lock_guard<std::mutex> lock(notice_mutex_);
-        if (notice_ == text) return;
-        notice_ = text;
-        notice_on_.store(!text.empty(), std::memory_order_relaxed);
+    // What goes over the video; null for nothing. It has to outlive this.
+    void set_layer(layer::Layer* layer) { layer_ = layer; }
+    // Where the video goes; black around it.
+    void set_place(const VideoPlace& place) { place_ = place; }
+    void set_look(const PictureLook& look) {
+        if (look == look_) return;
+        look_ = look;
+        transform_dirty_ = true;
     }
+
+    // The figures for the debug HUD, in a few lines. Render thread.
+    std::string stats_text() const;
 
     // Live network stats for the HUD, fed once per second from the streaming
     // worker thread (stored atomically; read on the render thread).
@@ -124,9 +124,7 @@ private:
     FrameMapping* map_frame(AVFrame* frame, void* base, uint32_t handle,
                             uint32_t size);  // zero-copy import (cached)
     void update_transform(AVFrame* frame);
-    void update_hud(AVFrame* frame);   // recompute stats, re-rasterize on change
-    void rasterize_hud();              // compose panel bg + text into hud_cpu_
-    void blit_text(const char* s, int x, int y);  // white text onto hud_pixels_
+    void count_frame(AVFrame* frame);  // for the debug HUD
 
     LogFn log_;
     bool initialized_ = false;
@@ -146,7 +144,7 @@ private:
 
     dk::Shader vertex_shader_;
     dk::Shader fragment_shader_;
-    dk::Shader hud_fsh_;  // HUD overlay (stage 0: flat panel; stage 1: text)
+    dk::Shader hud_fsh_;  // the app's own layer
 
     // data_memblock_ sub-allocations (offsets):
     uint32_t vtx_offset_ = 0;        // quad vertex buffer
@@ -174,25 +172,15 @@ private:
     bool color_full_ = false;
     bool warned_not_hw_ = false;
     bool logged_surface_ = false;
-    bool hud_enabled_ = false;  // draw the debug HUD overlay pass
 
-    // Reconnect notice (set_notice). notice_on_ lets the render path check
-    // cheaply without taking the mutex on every present.
-    std::mutex notice_mutex_;
-    std::string notice_;
-    std::atomic<bool> notice_on_{false};
-
-    // Debug HUD text (stage 1): stats composited on the CPU into a pitch-linear
-    // RGBA texture, sampled by hud_fsh_ in the overlay pass.
-    static constexpr uint32_t kHudTexW = 512;
-    static constexpr uint32_t kHudTexH = 160;
-    TTF_Font* hud_font_ = nullptr;
+    // The app's layer, in a pitch-linear texture that the CPU writes.
+    layer::Layer* layer_ = nullptr;
+    VideoPlace place_;
+    PictureLook look_;
     dk::UniqueMemBlock hud_memblock_;
     dk::Image hud_image_;
     dk::ImageDescriptor hud_desc_;
     void* hud_cpu_ = nullptr;
-    std::vector<uint32_t> hud_pixels_;   // CPU compose buffer (kHudTexW*kHudTexH)
-    std::string hud_text_cache_;         // last rasterized text (skip if unchanged)
     uint64_t fps_tick_ = 0;              // armGetSystemTick at last FPS sample
     int fps_frames_ = 0;                 // distinct frames presented this window
     const uint8_t* fps_last_data_ = nullptr;  // last frame's surface, for dedup
